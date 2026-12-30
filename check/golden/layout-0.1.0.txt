@@ -1,0 +1,56 @@
+0 morph v1 | Morph | range 0.0000..8.0000 step 0.0000 skew 1.0000 | default 7.0000
+1 morphAmt v1 | Morph Amount | range -1.0000..1.0000 step 0.0000 skew 1.0000 | default 0.0000
+2 morphSrc v1 | Morph Source | range 0.0000..1.0000 step 1.0000 skew 1.0000 | default 0.0000 | choices UFG;D-S
+3 freq v1 | Freq | range -48.0000..48.0000 step 0.0000 skew 1.0000 | default 0.0000
+4 pitchAmt v1 | Pitch Amount | range -1.0000..1.0000 step 0.0000 skew 1.0000 | default 0.0000
+5 pitchSrc v1 | Pitch Source | range 0.0000..1.0000 step 1.0000 skew 1.0000 | default 1.0000 | choices UFG;D-S
+6 qTrig v1 | Q-Trig | range 0.0000..1.0000 step 1.0000 skew 1.0000 | default 0.0000 | switch
+7 stretch v1 | Stretch | range 1.0000..6.0000 step 0.0000 skew 1.0000 | default 1.0000
+8 damped v1 | Damped / Pulsar | range 0.0000..1.0000 step 0.0000 skew 1.0000 | default 0.0000
+9 shift v1 | Shift | range 0.0000..1.0000 step 0.0000 skew 1.0000 | default 0.0000
+10 shiftAmt v1 | Shift Amount | range -1.0000..1.0000 step 0.0000 skew 1.0000 | default 0.0000
+11 shiftSrc v1 | Shift Source | range 0.0000..1.0000 step 1.0000 skew 1.0000 | default 0.0000 | choices UFG;D-S
+12 depth v1 | Depth | range 0.0000..1.0000 step 0.0000 skew 1.0000 | default 0.0000
+13 depthAmt v1 | Depth Amount | range -1.0000..1.0000 step 0.0000 skew 1.0000 | default 0.0000
+14 depthSrc v1 | Depth Source | range 0.0000..1.0000 step 1.0000 skew 1.0000 | default 0.0000 | choices UFG;D-S
+15 shape v1 | Shape | range 0.0000..1.0000 step 0.0000 skew 1.0000 | default 0.0000
+16 shapeAmt v1 | Shape Amount | range -1.0000..1.0000 step 0.0000 skew 1.0000 | default 0.0000
+17 shapeSrc v1 | Shape Source | range 0.0000..1.0000 step 1.0000 skew 1.0000 | default 0.0000 | choices UFG;D-S
+18 asymSide v1 | Asym Side | range 0.0000..1.0000 step 1.0000 skew 1.0000 | default 1.0000 | choices Below;Above
+19 modHarmonic v1 | Mod Harmonic | range -1.0000..1.0000 step 0.0000 skew 1.0000 | default 0.0000
+20 modOrder v1 | Mod Order | range 0.0000..1.0000 step 0.0000 skew 1.0000 | default 0.5000
+21 modDetune v1 | Mod Detune | range -1.0000..1.0000 step 0.0000 skew 1.0000 | default 0.0000
+22 modFollows v1 | Mod Follows | range 0.0000..2.0000 step 1.0000 skew 1.0000 | default 1.0000 | choices Root;OSC;UFG
+23 modAmt v1 | Mod Amount | range -1.0000..1.0000 step 0.0000 skew 1.0000 | default 0.0000
+24 modSrc v1 | Mod Source | range 0.0000..1.0000 step 1.0000 skew 1.0000 | default 0.0000 | choices UFG;D-S
+25 ufgTime v1 | UFG Time | range -13.0000..6.0000 step 0.0000 skew 1.0000 | default -6.0000
+26 ufgWalk v1 | UFG Walk | range -1.0000..1.0000 step 0.0000 skew 1.0000 | default 0.0000
+27 ufgSkew v1 | UFG Skew | range 0.0000..1.0000 step 0.0000 skew 1.0000 | default 0.5000
+28 ufgSkewMod v1 | UFG Skew Mod | range -1.0000..1.0000 step 0.0000 skew 1.0000 | default 0.0000
+29 ufgShape v1 | UFG Shape | range 0.0000..3.0000 step 0.0000 skew 1.0000 | default 1.0000
+30 ufgMode v1 | UFG Mode | range 0.0000..1.0000 step 1.0000 skew 1.0000 | default 0.0000 | choices Loop;One-shot
+31 ufgType v1 | UFG Trigger Type | range 0.0000..3.0000 step 1.0000 skew 1.0000 | default 0.0000 | choices Hard sync;Reverse;Sustain + sync;Sustain + reverse
+32 ufgKeys v1 | UFG Keys Trigger | range 0.0000..1.0000 step 1.0000 skew 1.0000 | default 1.0000 | switch
+33 ufgTrigger v1 | UFG Trigger | range 0.0000..1.0000 step 1.0000 skew 1.0000 | default 0.0000 | switch
+34 dsLength v1 | Length | range 0.0000..14.0000 step 1.0000 skew 1.0000 | default 7.0000 | choices 1;2;3;4;5;6;7;8;9;10;12;16;20;24;32
+35 dsSmooth v1 | Smooth | range 0.0000..1.0000 step 0.0000 skew 1.0000 | default 0.0000
+36 dsChance v1 | Chance | range 0.0000..1.0000 step 0.0000 skew 1.0000 | default 0.0000
+37 dsNewStep v1 | New Step | range 0.0000..1.0000 step 1.0000 skew 1.0000 | default 0.0000 | switch
+38 dsNewAll v1 | New All | range 0.0000..1.0000 step 1.0000 skew 1.0000 | default 0.0000 | switch
+39 dsUndo v1 | Undo | range 0.0000..1.0000 step 1.0000 skew 1.0000 | default 0.0000 | switch
+40 root v1 | Root | range -84.0000..84.0000 step 0.0000 skew 1.0000 | default 0.0000
+41 rootSteps v1 | Root Steps | range 0.0000..2.0000 step 1.0000 skew 1.0000 | default 1.0000 | choices Free;Semitones;Octaves
+42 rootFine v1 | Root Fine | range 0.0000..12.0000 step 0.0000 skew 1.0000 | default 0.0000
+43 scaleSystem v1 | Scale System | range 0.0000..2.0000 step 1.0000 skew 1.0000 | default 0.0000 | choices Off;12-TET;Just
+44 scale v1 | Scale | range 0.0000..20.0000 step 1.0000 skew 1.0000 | default 10.0000 | choices 01;02;03;04;05;06;07;08;09;10;11;12;13;14;15;16;17;18;19;20;21
+45 rootSend v1 | Root Send | range 0.0000..3.0000 step 1.0000 skew 1.0000 | default 0.0000 | choices OSC;OSC + UFG;UFG;None
+46 drone v1 | Drone | range 0.0000..1.0000 step 1.0000 skew 1.0000 | default 0.0000 | switch
+47 glide v1 | Glide | range 0.0000..1.0000 step 0.0000 skew 1.0000 | default 0.0000
+48 attack v1 | Attack | range 0.0000..1.0000 step 0.0000 skew 1.0000 | default 0.1505
+49 release v1 | Release | range 0.0000..1.0000 step 0.0000 skew 1.0000 | default 0.4936
+50 velocity v1 | Velocity | range 0.0000..1.0000 step 0.0000 skew 1.0000 | default 0.5000
+51 levelOsc v1 | OSC Level | range 0.0000..1.0000 step 0.0000 skew 1.0000 | default 1.0000
+52 levelMod v1 | Mod Level | range 0.0000..1.0000 step 0.0000 skew 1.0000 | default 0.0000
+53 levelUfg v1 | UFG Level | range 0.0000..1.0000 step 0.0000 skew 1.0000 | default 0.0000
+54 volume v1 | Volume | range -60.0000..6.0000 step 0.0000 skew 1.0000 | default -6.0000
+55 quality v1 | Quality | range 0.0000..2.0000 step 1.0000 skew 1.0000 | default 1.0000 | choices 2x;4x;8x
