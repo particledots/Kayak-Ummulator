@@ -1,4 +1,7 @@
-# Kayak Ummulator: plan (DRAFT, waiting for Bryn's approval)
+# Kayak Ummulator: plan (approved by Bryn, 2026-12-30)
+
+Approved as proposed: the sounds, the panel (`panel-draft.png`), one voice, notes play exactly as played (the scale shapes
+Freq and the patterns), and the 56 controls.
 
 Specification: K-ACCUMULATOR manual, firmware 1.1.0. Inspired by it, not a copy, not affiliated.
 
