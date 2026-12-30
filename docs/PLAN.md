@@ -123,3 +123,20 @@ Stopping after milestone 2 still leaves a complete instrument.
 
 ## Later (not built unless asked)
 External sync and tracking, TZPM and UFG TZFM inputs, external clock, more voices, a link to a Rung Divisions plugin.
+
+## Status and notes for milestone 2
+Milestone 1 is finished (0.1.0, tested on both Macs 2026-12-30).
+
+- **0.1.0 projects must sound the same.** With the new controls at their defaults, milestone 2 must give the same sound as
+  0.1.0. Keep a frozen copy of the 0.1.0 engine in `engine/tests/ref-0.1.0` and compare against it (Anamnesis does this).
+- In 0.1.0 a source set to D-S gives nothing. Pitch Source starts on D-S, so a 0.1.0 project with Pitch Amount turned up
+  will begin to move once patterns exist. Expected; say so in the CHANGELOG.
+- Ready in the engine: the stretch phase (`psi`, fixed at 1x), the UFG as a sync source, and one place where every D-S source
+  is switched off (`ufgAmount` in `Engine.cpp`).
+- `prototype/core.h` holds the damped sync that was measured: it locks to 1/2, 1/1, 3/2 and 2/1 at 10% and becomes hard sync
+  at the top. `prototype/damp.cpp` measures it.
+- The pattern itself has to be saved with the project (it is not a control). A 0.1.0 project has none, so it needs a fixed
+  first pattern.
+- Panel: remove the "PATTERNS ARRIVE IN MILESTONE 2" text and the dimming of the milestone 2 controls (`updateDimming`).
+- The Actions artifact cannot be downloaded from Claude's workspace; the same zip is in the repo's draft release.
+- Before pushing, the check program and a Linux VST3 with pluginval can both be run in the workspace.

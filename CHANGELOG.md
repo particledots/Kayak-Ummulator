@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.0: milestone 1 (built, not yet tested in Logic)
+## 0.1.0: milestone 1 (tested in Logic on both Macs 2026-12-30: works)
 
 - The oscillator (sine and cosine) with Shift, Depth and Shape at the FBPM, 2OP and XPM Morph positions and between them.
 - The Mod (Harmonic, seven Orders, Detune, follows Root, OSC or UFG).
