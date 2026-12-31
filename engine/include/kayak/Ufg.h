@@ -33,13 +33,18 @@ namespace kayak
         float value = 0.0f;          // 0..1
         float jump = 0.0f;           // smooths the step a retrigger makes (about 1 ms)
 
-        void restart (bool loop) { phase = 0.0; dir = 1.0f; running = loop; value = 0.0f; jump = 0.0f; }
+        // What the last tick() did: a cycle began by itself, or was started by a trigger, 'ago' steps (0..1) before now.
+        enum Start { None, Natural, Triggered };
+        Start began = None, pending = None;
+        double ago = 0.0;
+
+        void restart (bool loop) { phase = 0.0; dir = 1.0f; running = loop; value = 0.0f; jump = 0.0f; began = pending = None; }
 
         void trigger (int type, float skewNow)
         {
             const bool reverse = type == TrigReverse || type == TrigSustainReverse;
-            if (! running) { phase = 0.0; dir = 1.0f; running = true; return; }
-            if (! reverse) { phase = 0.0; dir = 1.0f; return; }
+            if (! running) { phase = 0.0; dir = 1.0f; running = true; pending = Triggered; return; }
+            if (! reverse) { phase = 0.0; dir = 1.0f; pending = Triggered; return; }
             // Reversal turns round where it is. With sustain it only turns a falling function back up to its peak.
             const bool falling = dir > 0.0f ? phase > (double) skewNow : phase < (double) skewNow;
             if (type == TrigReverse || falling) dir = -dir;
@@ -51,7 +56,10 @@ namespace kayak
             // very short sides are widened at high speeds, which keeps the corners below the aliasing limit
             const float least = clampf ((float) inc * 24.0f, 0.002f, 0.5f);
             const float sk = clampf (skew, least, 1.0f - least);
-            if (loop) running = true;
+            if (loop && ! running) { running = true; if (pending == None) pending = Natural; }
+            began = pending;
+            pending = None;
+            ago = 1.0;
             if (running)
             {
                 const bool sustain = type == TrigSustainSync || type == TrigSustainReverse;
@@ -65,7 +73,13 @@ namespace kayak
                 }
                 if (phase >= 1.0 || phase < 0.0)
                 {
-                    if (loop) phase = wrap1 (phase);
+                    if (loop)
+                    {
+                        const bool up = phase >= 1.0;
+                        phase = wrap1 (phase);
+                        began = Natural;
+                        ago = inc > 0.0 ? std::min (1.0, (up ? phase : 1.0 - phase) / inc) : 1.0;
+                    }
                     else { running = false; phase = 0.0; dir = 1.0f; }
                 }
             }

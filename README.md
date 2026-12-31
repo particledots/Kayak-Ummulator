@@ -5,10 +5,10 @@ function generator, 42 scales and a Morph ring. Inspired by the K-ACCUMULATOR Eu
 It is not a copy, does not sound identical, contains none of their code or artwork, and is not affiliated with or
 endorsed by them. The module's manual (firmware 1.1.0) was used to understand what the controls do.
 
-Status: **milestone 1 of 3 finished (version 0.1.0). Tested in Logic on both Macs: works.** The approved plan is in
-`docs/PLAN.md`.
+Status: **milestone 2 of 3 built (version 0.2.0), waiting for its test in Logic.** Milestone 1 (0.1.0) is finished and
+tested on both Macs. The approved plan is in `docs/PLAN.md`.
 
-## What works in milestone 1
+## What works
 
 - **The oscillator**: a sine on the left and its cosine on the right. **Shift** blends up through the harmonics (to the
   26th), **Depth** is phase modulation, **Shape** folds. Three Morph positions and everything between them:
@@ -18,15 +18,24 @@ Status: **milestone 1 of 3 finished (version 0.1.0). Tested in Logic on both Mac
 - **The UFG**: a rise and fall from minutes to audio speed; Skew, four Shapes, Loop or One-shot, four trigger types, and
   **Walk**. It moves Morph, Shift, Depth, Shape, the pitch and the Mod by their **Amounts**. Above about 20 to 40 Hz the
   pitch and Mod Amounts become through-zero FM.
+- **Delta-Sigma**, the pattern generator: at every new cycle of the UFG the Mod's value is added to a running total that
+  wraps round, and the totals make a pattern of 32 steps. **Length** chooses how many loop, around the step that is
+  sounding. **Chance** plays new values in place of stored ones and never overwrites them. **Smooth** makes more and more
+  steps glide, for longer; at audio speed it is a filter. **New Step**, **New All** and **Undo** edit the pattern at once.
+  Set any **Amount** to **D-S** and the pattern moves it.
+- **Skew Mod** lets the pattern tilt the UFG. **Q-Trig** starts the UFG again at every new note of the scale.
+- **Stretch** spreads the harmonics made by Shift and Shape: 1x to 6x, the fundamental stays where it is.
+- **Damped / Pulsar**: each UFG cycle pulls the oscillator into step with it, from a soft glide to hard sync, and the UFG
+  opens and closes its level. Slow it gives plucks, at audio speed pulsar synthesis.
 - **Root**: the notes played, moved by Root and Fine. The 21 + 21 scales from the manual's tables quantise Freq, the UFG
   and the Mod (Order at its top), counted from the played note. The played notes themselves are never moved.
 - **Playing**: one voice. Glide, Attack, Release, Velocity, pitch bend (2 semitones), **Drone** (sounds without a note).
 - **Output**: levels for the OSC, the Mod and the UFG, Volume, Quality, and a safety limiter at -1 dBFS that cannot be
   switched off and does nothing below that.
 
-Dimmed on the panel, because they arrive later: the delta-sigma patterns and everything set to **D-S**, Stretch,
-Damped / Pulsar, Q-Trig and Skew Mod (milestone 2); the other five Morph positions, Asym Side and presets (milestone 3).
-The Mod section is also dimmed at FBPM, which does not use it.
+Dimmed on the panel, because they arrive in milestone 3: the other five Morph positions and Asym Side (and there are no
+presets yet). Dimmed while they have nothing to do: Stretch until Shift or Shape is up, Q-Trig until a scale is on, the
+Scale menu while the system is Off, and the Mod section at FBPM until a pattern moves something.
 
 ## My version's choices
 
@@ -40,14 +49,27 @@ The manual gives no numbers for these; they were chosen by measurement and appro
 - Free-running sections are tuned to MIDI note 48 (130.8 Hz). Drone sounds there until a note is played.
 - Mod Order blends between neighbouring positions. Below 1/16 the Mod runs free down to 0 Hz.
 - Keys and the Trigger button always retrigger the UFG at once. Sustain types return to the peak on a new note.
+- A key or the Trigger button that starts a UFG cycle also moves the pattern on one step, so a One-shot UFG plays one step
+  per note. The first key after playback starts plays step 1. Q-Trig does not move the pattern.
+- Length keeps the window inside the 32 steps. New All makes all 32, whatever the Length.
+- A UFG that is not on Root (and that the Mod does not follow) reads the Mod a twentieth of a cycle later at every clock.
+  Otherwise both can be tuned to exactly the same numbers, which free knobs never are, and every step would be the same.
+- Smooth: the first steps glide from about 2%, all from 75%. A glide lasts at most one step.
+- Full Pitch Amount from D-S is five octaves, as from the UFG.
+- Stretch settles near whole and half values. The fold's own angle is stretched too, so its harmonics keep to the grid of
+  fig. 5.2. Harmonics stay below 16 kHz.
+- Damped: the correction is let out over up to half a UFG cycle, shrinking to an instant at 100%. It pulls to the nearest
+  cycle, fully from 25%.
 - Walk wanders up to two octaves each way, less as the UFG nears audio speed.
 - Attack is a straight line; Release is the time for a fall of 60 dB.
 
 Where the manual contradicts itself, `docs/PLAN.md` says which version was used. Known printing choice: "Minor
 pentatonic" is 0 3 5 7 9, as in the manual's table.
 
-**The same every time**: when Logic starts playing, the oscillators, the UFG and Walk begin from the same point, so the
-same project bounces the same.
+**The same every time**: when Logic starts playing, the oscillators, the UFG, Walk, Chance and the pattern begin from the
+same point, so the same project bounces the same. For that reason edits of the pattern on the panel (New Step, New All,
+Undo, Length) are saved with the project, but edits by automation, or by a controller while Logic plays, last only until
+playback starts again.
 
 ## CPU and Quality
 
@@ -59,10 +81,11 @@ drone and the window closed, almost nothing runs.
 
 Every push runs the **Build Kayak Ummulator** workflow. Nothing is compiled on a Mac at home.
 
-1. **Engine self-test** (Linux): tuning, all 42 scales against a second copy of the manual's tables, every Order
+1. **Engine self-test** (Linux): the same samples as 0.1.0 while the later controls are at their defaults (against a frozen
+   copy in `engine/tests/ref-0.1.0`), figs 5.2 and 9.3 to 9.6 of the manual number for number, sync locking, tuning, all 42 scales against a second copy of the manual's tables, every Order
    position, the UFG, the three positions, aliasing, clicks, repeatability, extremes and the limiter, CPU limits.
 2. **Plugin-layer check** (`KayakCheck`, Linux, no host): the control list against `check/golden/layout-0.1.0.txt`, saved
-   projects, MIDI, repeat bounces, the panel at every zoom, text fit and overlaps, drawing cost, heavy automation. The
+   projects of every version, the pattern and its buttons, MIDI, repeat bounces, the panel at every zoom, text fit and overlaps, drawing cost, heavy automation. The
    run uploads **panel-pictures**.
 3. **macOS build**: AU and VST3, universal, macOS 11 or newer, ad-hoc signed; Apple's **auval** and **pluginval** are
    hard gates. Then the package with the shared installer (checked byte-identical) and INSTALL.txt.

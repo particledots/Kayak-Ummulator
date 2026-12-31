@@ -2,9 +2,10 @@
 //
 //   1. The list of controls is exactly the stored one (golden/layout-0.1.0.txt: ids, order, version, ranges, defaults,
 //      menu lists). From 0.1.0 on nothing may be renamed, reordered, re-ranged or removed; new controls only at the end.
-//   2. Saved projects: this version's state comes back exactly (with the zoom), and a project saved by every earlier
+//   2. Saved projects: this version's state comes back exactly (with the zoom and the pattern), and a project saved by every earlier
 //      version (golden/state-<version>.xml, written once by that version) loads with every control as it was saved.
-//   3. Init, Quality, MIDI, playback start (the same bounce every time), block sizes.
+//   3. Init, Quality, MIDI, playback start (the same bounce every time), block sizes. The pattern: edits by hand are
+//      saved, edits by automation are not, no press of a button is missed.
 //   4. The panel: every zoom; the title between its ornaments (measured in the drawn pixels); every text fits, none
 //      touches another or a control; no controls overlap; the right things are dimmed; the ring, the lamps, the menus
 //      and the screens work.
@@ -19,6 +20,7 @@
 #include <chrono>
 #include <cstdio>
 #include <random>
+#include <set>
 
 static int checks = 0, failures = 0;
 #define CHECK(cond, ...)                                                   \
@@ -33,7 +35,7 @@ static int checks = 0, failures = 0;
     } while (0)
 
 static constexpr int kShippedControls = 56;                   // 0.1.0
-static const char* const kVersions[] = { "0.1.0" };           // every version whose saved state is stored in golden/
+static const char* const kVersions[] = { "0.1.0", "0.2.0" };  // every version whose saved state is stored in golden/
 
 using Param = juce::RangedAudioParameter;
 static std::vector<Param*> allParams (KayakAudioProcessor& proc)
@@ -50,6 +52,21 @@ static void randomise (KayakAudioProcessor& proc, unsigned seed)
 {
     std::mt19937 g (seed);
     for (auto* p : allParams (proc)) p->setValueNotifyingHost (std::uniform_real_distribution<float> (0.0f, 1.0f) (g));
+}
+
+// A pattern of its own: New All, pressed by hand, while nothing plays.
+static void runQuietly (KayakAudioProcessor& proc, int blocks)
+{
+    juce::AudioBuffer<float> b (2, 256);
+    juce::MidiBuffer m;
+    for (int i = 0; i < blocks; ++i) proc.processBlock (b, m);
+}
+static void makePattern (KayakAudioProcessor& proc)
+{
+    proc.setRateAndBufferSizeDetails (48000.0, 256);
+    proc.prepareToPlay (48000.0, 256);
+    set (proc, "dsNewAll", 1.0f); runQuietly (proc, 4);
+    set (proc, "dsNewAll", 0.0f); runQuietly (proc, 4);
 }
 
 // ------------------------------------------------------------------------------------------------ 1. the control list
@@ -108,6 +125,7 @@ static void writeGolden (const juce::File& goldenDir)
     const auto f = goldenDir.getChildFile (juce::String ("state-") + JucePlugin_VersionString + ".xml");
     if (f.existsAsFile()) { std::printf ("%s exists: not replaced\n", f.getFullPathName().toRawUTF8()); return; }
     KayakAudioProcessor proc;
+    makePattern (proc);
     randomise (proc, 2026u);
     proc.setZoom (3);
     juce::MemoryBlock block;
@@ -122,7 +140,10 @@ static void testSavedProjects (const juce::File& goldenDir)
 {
     {
         KayakAudioProcessor a, b;
+        makePattern (a);
+        CHECK (a.savedPattern() != kayak::Pattern(), "New All makes a new pattern");
         randomise (a, 31u);
+        set (a, "dsNewAll", 1.0f); set (a, "dsNewStep", 1.0f); set (a, "dsUndo", 1.0f);
         a.setZoom (4);
         juce::MemoryBlock block;
         a.getStateInformation (block);
@@ -130,6 +151,22 @@ static void testSavedProjects (const juce::File& goldenDir)
         int different = 0;
         for (auto* p : allParams (a)) if (std::fabs (realValue (p) - realValue (param (b, p->paramID))) > 1.0e-4f) ++different;
         CHECK (different == 0 && b.getZoom() == 4, "a project saved by this version: %d controls changed, zoom %d", different, b.getZoom());
+        const auto pattern = a.savedPattern();
+        CHECK (b.savedPattern() == pattern, "the pattern comes back, also before anything has run");
+        b.setRateAndBufferSizeDetails (48000.0, 256);
+        b.prepareToPlay (48000.0, 256);
+        runQuietly (b, 60);
+        bool same = true;
+        for (int i = 0; i < 32; ++i) same = same && b.savedPattern().step[i] == pattern.step[i] && b.getEngine().patternView().step[i] == (float) pattern.step[i] / 65536.0f;
+        CHECK (same, "... and buttons that were saved as pressed do not edit it");
+        // the same into an instrument that is already running
+        KayakAudioProcessor c;
+        makePattern (c);
+        c.setStateInformation (block.getData(), (int) block.getSize());
+        runQuietly (c, 60);
+        same = true;
+        for (int i = 0; i < 32; ++i) same = same && c.savedPattern().step[i] == pattern.step[i];
+        CHECK (same, "... also while running");
     }
     for (const char* version : kVersions)
     {
@@ -148,7 +185,22 @@ static void testSavedProjects (const juce::File& goldenDir)
             if (p == nullptr || std::fabs (realValue (p) - (float) e->getDoubleAttribute ("value")) > 1.0e-3f) ++wrong;
         }
         CHECK (checked >= kShippedControls && wrong == 0 && loaded.getZoom() == 3, "project saved by %s: %d controls, %d wrong", version, checked, wrong);
-        std::printf ("saved project of %s: %d controls restored exactly\n", version, checked);
+        const auto got = loaded.savedPattern();
+        if (juce::String (version) == "0.1.0") CHECK (got == kayak::Pattern(), "a project of 0.1.0 gets the first pattern");
+        else
+        {
+            const auto words = juce::StringArray::fromTokens (xml->getStringAttribute ("pattern"), " ", "");
+            bool same = words.size() == 36 && got != kayak::Pattern();
+            for (int i = 0; same && i < 32; ++i) same = (int) got.step[i] == words[4 + i].getIntValue();
+            CHECK (same, "the pattern of %s", version);
+        }
+        loaded.setRateAndBufferSizeDetails (48000.0, 256);
+        loaded.prepareToPlay (48000.0, 256);
+        runQuietly (loaded, 60);
+        bool untouched = true;
+        for (int i = 0; i < 32; ++i) untouched = untouched && loaded.savedPattern().step[i] == got.step[i];
+        CHECK (untouched, "loading %s does not press any button", version);
+        std::printf ("saved project of %s: %d controls and the pattern restored exactly\n", version, checked);
     }
 }
 
@@ -212,7 +264,9 @@ static bool safe (const std::vector<float>& v)
 static void setBusy (KayakAudioProcessor& p)
 {
     for (auto [id, v] : std::initializer_list<std::pair<const char*, float>> { { "morph", 5.4f }, { "depth", 0.6f }, { "shift", 0.2f }, { "shape", 0.3f },
-         { "depthAmt", 0.5f }, { "ufgWalk", 0.7f }, { "modHarmonic", 0.3f }, { "modDetune", 0.4f }, { "levelMod", 0.3f } })
+         { "depthAmt", 0.5f }, { "ufgWalk", 0.7f }, { "modHarmonic", 0.3f }, { "modDetune", 0.4f }, { "levelMod", 0.3f },
+         { "pitchAmt", 0.5f }, { "shiftAmt", 0.4f }, { "shiftSrc", 1.0f }, { "ufgSkewMod", 0.4f }, { "dsChance", 0.4f }, { "dsSmooth", 0.4f },
+         { "stretch", 1.6f }, { "damped", 0.4f }, { "qTrig", 1.0f }, { "scaleSystem", 1.0f } })
         set (p, id, v);
 }
 
@@ -282,6 +336,56 @@ static void testSound()
         CHECK (again < 1.0e-4, "the second bounce differs by %.7f", again);
         CHECK (small < 1.0e-4, "blocks of 64 instead of 256: %.7f", small);
         std::printf ("bounces: the same every time (largest difference %.1e), and at other block sizes (%.1e)\n", again, small);
+    }
+    // Automation of the pattern's buttons and of Length: heard, never saved, the same bounce again. By hand: saved.
+    {
+        Runner r;
+        setBusy (r.proc);
+        const auto before = r.proc.savedPattern();
+        auto bounce = [&]
+        {
+            r.out.clear();
+            r.head.playing = true;
+            set (r.proc, "dsLength", 7.0f);
+            r.noteOn (45);
+            r.run (60);
+            set (r.proc, "dsNewAll", 1.0f); r.run (4); set (r.proc, "dsNewAll", 0.0f); r.run (100);
+            set (r.proc, "dsLength", 3.0f); r.run (100);
+            set (r.proc, "dsUndo", 1.0f); r.run (4); set (r.proc, "dsUndo", 0.0f); r.run (60);
+            set (r.proc, "dsNewStep", 1.0f); r.run (4); set (r.proc, "dsNewStep", 0.0f); r.run (100);
+            r.noteOff (45);
+            auto v = r.out;
+            r.run (1500);
+            r.head.playing = false;
+            r.run (20);
+            return v;
+        };
+        const auto a = bounce(), b = bounce();
+        CHECK (worstDifference (a, b) < 1.0e-4, "automated pattern buttons: the second bounce differs by %.7f", worstDifference (a, b));
+        CHECK (r.proc.savedPattern() == before, "automation does not change the saved pattern");
+        std::unique_ptr<juce::AudioProcessorEditor> ed (r.proc.createEditor());
+        auto& panel = dynamic_cast<KayakAudioProcessorEditor*> (ed.get())->getPanel();
+        auto click = [&] (const char* id) { auto* k = dynamic_cast<KyButton*> (panel.findControl (id)); k->press(); k->release(); };      // between two blocks
+        r.head.playing = true;
+        r.run (10);
+        click ("dsNewAll");
+        r.run (10);
+        const auto mine = r.proc.savedPattern();
+        CHECK (mine != before, "New All by hand is saved, however short the click");
+        click ("dsNewStep"); r.run (3);
+        int moved = 0;
+        for (int i = 0; i < 32; ++i) if (r.proc.savedPattern().step[i] != mine.step[i]) ++moved;
+        CHECK (moved == 1, "New Step by hand: %d step", moved);
+        click ("dsUndo"); r.run (3); click ("dsUndo"); r.run (3);
+        bool back = true;
+        for (int i = 0; i < 32; ++i) back = back && r.proc.savedPattern().step[i] == before.step[i];
+        CHECK (back, "Undo twice: back where it was");
+        auto* length = dynamic_cast<juce::Slider*> (panel.findControl ("dsLength"));
+        CHECK (length != nullptr, "Length is a knob");
+        r.proc.getValueTreeState().getParameter ("dsLength")->beginChangeGesture();
+        set (r.proc, "dsLength", 11.0f); r.run (3);
+        r.proc.getValueTreeState().getParameter ("dsLength")->endChangeGesture();
+        CHECK (r.proc.savedPattern().length == 11, "Length by hand is saved with its window");
     }
     // Mono, other rates, an over-long block, an empty one
     {
@@ -413,10 +517,36 @@ static void testPanel()
     CHECK (tooWide == 0, "%d menu entries too wide (%d menus looked at)", tooWide, menus);
 
     // Dimming
-    for (const char* id : { "stretch", "damped", "qTrig", "dsLength", "dsChance", "dsNewStep", "ufgSkewMod", "asymSide", "pitchAmt", "modHarmonic" })
+    for (const char* id : { "stretch", "asymSide", "modHarmonic", "modAmt" })
         CHECK (! lit (id), "%s is dimmed at first load", id);
-    for (const char* id : { "morph", "shift", "depth", "shape", "shiftAmt", "ufgTime", "ufgWalk", "root", "drone", "modDetune", "volume" }) CHECK (lit (id), "%s is lit", id);
+    for (const char* id : { "morph", "shift", "depth", "shape", "shiftAmt", "ufgTime", "ufgWalk", "root", "drone", "modDetune", "volume",
+                            "damped", "dsLength", "dsSmooth", "dsChance", "dsNewStep", "dsNewAll", "dsUndo", "ufgSkewMod", "pitchAmt" }) CHECK (lit (id), "%s is lit", id);
+    set (proc, "scaleSystem", 0.0f); panel.tickNow();
+    CHECK (! lit ("qTrig"), "Q-Trig needs a scale");
+    set (proc, "scaleSystem", 1.0f); set (proc, "shift", 0.2f); set (proc, "pitchAmt", 0.3f); panel.tickNow();
+    CHECK (lit ("qTrig") && lit ("stretch") && lit ("modHarmonic") && lit ("modAmt"), "a scale wakes Q-Trig, Shift wakes Stretch, a pattern in use wakes the Mod");
+    set (proc, "shift", 0.0f); set (proc, "pitchAmt", 0.0f);
     set (proc, "pitchSrc", 0.0f);
+
+    // The pattern's screen: 32 steps, the frame round the part that loops, the lit step moving on with the UFG
+    {
+        auto words = [&] { panel.tickNow(); return juce::StringArray::fromTokens (panel.shownText ("steps"), " ", ""); };
+        auto w1 = words();
+        CHECK (w1.size() == 35 && w1[1] == "8", "the screen shows 32 steps, 8 of them looping (%s)", panel.shownText ("steps").toRawUTF8());
+        std::set<juce::String> lamps;
+        for (int i = 0; i < 200; ++i) { run.run (4); lamps.insert (words()[2]); }
+        CHECK (lamps.size() == 8, "%d steps light up in turn", (int) lamps.size());
+        for (int i = 0; i < kayak::kNumLengths; ++i)
+        {
+            set (proc, "dsLength", (float) i); run.run (2);
+            const auto w2 = words();
+            CHECK (w2[1].getIntValue() == kayak::kLengths[i] && w2[0].getIntValue() + w2[1].getIntValue() <= 32, "Length %d on the screen", kayak::kLengths[i]);
+            CHECK (panel.shownText ("dsLength").upToFirstOccurrenceOf (" ", false, false).getIntValue() == kayak::kLengths[i], "Length reads %s", panel.shownText ("dsLength").toRawUTF8());
+            if (i % 7 == 0) checkTexts (panel, "Length");
+        }
+        set (proc, "dsLength", 7.0f); run.run (2);
+        run.out.clear();
+    }
 
     // The ring
     auto* ring = dynamic_cast<KyMorphRing*> (panel.findControl ("morph"));
@@ -588,6 +718,9 @@ static void writeSnapshots (const juce::File& dir)
     shoot ("panel-xpm-busy-200.png", 4, { { "morph", 5.3f }, { "depth", 0.45f }, { "shift", 0.2f }, { "shape", 0.35f }, { "depthAmt", 0.5f }, { "morphAmt", 0.3f },
            { "modHarmonic", 0.27f }, { "modOrder", 0.6f }, { "modDetune", -0.4f }, { "scaleSystem", 2.0f }, { "scale", 9.0f }, { "ufgShape", 2.4f }, { "ufgSkew", 0.2f },
            { "pitchSrc", 0.0f }, { "pitchAmt", 0.2f }, { "rootSend", 1.0f }, { "ufgTime", -4.3f }, { "drone", 1.0f }, { "volume", 0.0f } }, 45);
+    shoot ("panel-pattern-200.png", 4, { { "pitchAmt", 0.45f }, { "scaleSystem", 1.0f }, { "scale", 7.0f }, { "dsLength", 11.0f }, { "dsSmooth", 0.2f }, { "dsChance", 0.25f },
+           { "damped", 1.0f }, { "stretch", 2.0f }, { "shift", 0.2f }, { "shapeAmt", 0.4f }, { "shapeSrc", 1.0f }, { "qTrig", 1.0f }, { "ufgSkew", 0.15f }, { "ufgTime", -5.0f },
+           { "drone", 1.0f } }, 45);
     shoot ("panel-2op-75.png", 0, { { "morph", 6.0f }, { "depth", 0.5f }, { "modHarmonic", 0.27f } }, 50);
     std::printf ("wrote pictures to %s\n", dir.getFullPathName().toRawUTF8());
 }

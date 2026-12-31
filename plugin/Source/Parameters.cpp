@@ -59,7 +59,7 @@ juce::String morphText (float v)
     return juce::String (names[i % 8]) + " > " + names[(i + 1) % 8] + " " + percentText (f);
 }
 
-juce::String stretchText (float v) { return times + juce::String (v, 2); }
+juce::String stretchText (float v) { return times + juce::String (kayak::stretchOf (v), 2); }
 
 juce::String formText (float v)
 {
@@ -140,7 +140,9 @@ juce::AudioProcessorValueTreeState::ParameterLayout createLayout()
     onOff  (ufgKeys, "UFG Keys Trigger", d.keysTrig);
     onOff  (ufgTrigger, "UFG Trigger", d.trigger);
 
-    choice (dsLength, "Length", { "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "12", "16", "20", "24", "32" }, d.length);
+    juce::StringArray lengths;
+    for (int n : kayak::kLengths) lengths.add (juce::String (n));
+    choice (dsLength, "Length", lengths, d.length);
     number (dsSmooth, "Smooth", 0.0f, 1.0f, d.smooth, percentText);
     number (dsChance, "Chance", 0.0f, 1.0f, d.chance, percentText);
     onOff  (dsNewStep, "New Step", d.newStep);

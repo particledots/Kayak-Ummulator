@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.2.0: milestone 2 (waiting for the test in Logic)
+
+- The delta-sigma pattern generator: 32 steps made from running totals of the Mod, clocked by the UFG. Length, Smooth,
+  Chance, New Step, New All, Undo (1024 edits), the pattern's screen. The pattern is saved with the project.
+- **D-S** works as a source everywhere: pitch, Morph, Shift, Depth, Shape, the Mod.
+- Skew Mod (the pattern tilts the UFG) and Q-Trig (each new note of the scale starts the UFG again).
+- Stretch: spreads the harmonics of Shift and Shape, 1x to 6x, as in fig. 5.2 of the manual.
+- Damped / Pulsar: the UFG pulls the oscillator into step, from a soft glide to hard sync, and gates it.
+- With these controls at their defaults every sample is the same as in 0.1.0 (the build checks this).
+- Known change: a 0.1.0 project that has an Amount turned up with its source on D-S (which did nothing then) now moves.
+
 ## 0.1.0: milestone 1 (tested in Logic on both Macs 2026-12-30: works)
 
 - The oscillator (sine and cosine) with Shift, Depth and Shape at the FBPM, 2OP and XPM Morph positions and between them.

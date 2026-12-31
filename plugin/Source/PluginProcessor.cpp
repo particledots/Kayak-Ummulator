@@ -10,6 +10,79 @@ KayakAudioProcessor::KayakAudioProcessor()
     KAYAK_CONTROLS (KAYAK_FIND, KAYAK_FIND, KAYAK_FIND)
 #undef KAYAK_FIND
     jassert (i == values.size());
+    const char* const ids[kNumHands] = { KyParams::dsNewStep, KyParams::dsNewAll, KyParams::dsUndo, KyParams::dsLength };
+    for (int h = 0; h < kNumHands; ++h)
+    {
+        hands[h].param = apvts.getParameter (ids[h]);
+        hands[h].param->addListener (this);
+    }
+}
+
+KayakAudioProcessor::~KayakAudioProcessor()
+{
+    for (auto& h : hands) h.param->removeListener (this);
+}
+
+void KayakAudioProcessor::parameterValueChanged (int index, float value)
+{
+    for (int h = HandNewStep; h <= HandUndo; ++h)
+        if (hands[h].param->getParameterIndex() == index && value > 0.5f) hands[h].pressed = true;
+}
+
+void KayakAudioProcessor::parameterGestureChanged (int index, bool starting)
+{
+    for (auto& h : hands)
+        if (h.param->getParameterIndex() == index)
+        {
+            h.touched = true;
+            h.held = starting;
+        }
+}
+
+// ------------------------------------------------------------------------------------------------ the pattern
+
+void KayakAudioProcessor::setPattern (const kayak::Pattern& p)
+{
+    const juce::SpinLock::ScopedLockType lock (patternLock);
+    incoming = p;
+    incoming.makeValid();
+    hasIncoming = true;
+}
+
+void KayakAudioProcessor::takePattern()
+{
+    const juce::SpinLock::ScopedTryLockType lock (patternLock);
+    if (! lock.isLocked() || ! hasIncoming) return;                    // (busy: the next block will do)
+    engine.loadPattern (incoming);
+    savedCopy = incoming;
+    hasIncoming = false;
+}
+
+kayak::Pattern KayakAudioProcessor::savedPattern() const
+{
+    const juce::SpinLock::ScopedLockType lock (patternLock);
+    return hasIncoming ? incoming : savedCopy;
+}
+
+juce::String KayakAudioProcessor::patternToText (const kayak::Pattern& p)
+{
+    juce::String s;
+    s << "1 " << p.seed << " " << p.start << " " << p.length;          // (1 = the form of this text)
+    for (auto v : p.step) s << " " << (int) v;
+    return s;
+}
+
+kayak::Pattern KayakAudioProcessor::patternFromText (const juce::String& text)
+{
+    kayak::Pattern p;                                                  // a project of 0.1.0 has none: the first pattern
+    const auto words = juce::StringArray::fromTokens (text, " ", "");
+    if (words.size() != 4 + kayak::Pattern::kSteps || words[0] != "1") return p;
+    p.seed = words[1].getIntValue();
+    p.start = words[2].getIntValue();
+    p.length = words[3].getIntValue();
+    for (int i = 0; i < kayak::Pattern::kSteps; ++i) p.step[i] = (uint16_t) juce::jlimit (0, 65535, words[4 + i].getIntValue());
+    p.makeValid();
+    return p;
 }
 
 kayak::Params KayakAudioProcessor::readParams() const
@@ -33,12 +106,14 @@ void KayakAudioProcessor::setCurrentProgram (int)
         if (auto* p = dynamic_cast<juce::RangedAudioParameter*> (base))
             if (p->paramID != KyParams::quality)
                 p->setValueNotifyingHost (p->getDefaultValue());
+    setPattern (kayak::Pattern());
 }
 
 void KayakAudioProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
 {
     engine.setParams (readParams());
     engine.prepare (sampleRate, samplesPerBlock);
+    takePattern();
     setLatencySamples (juce::roundToInt (engine.latencySamples()));
     wasPlaying = false;
 }
@@ -60,15 +135,33 @@ void KayakAudioProcessor::handleMidi (const juce::MidiMessage& m)
 void KayakAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi)
 {
     juce::ScopedNoDenormals noDenormals;
-    engine.setParams (readParams());
+    auto params = readParams();
+    params.newStep = hands[HandNewStep].pressed.exchange (false) || params.newStep;
+    params.newAll = hands[HandNewAll].pressed.exchange (false) || params.newAll;
+    params.undo = hands[HandUndo].pressed.exchange (false) || params.undo;
+    engine.setParams (params);
+    takePattern();
 
-    // Playback starts: the oscillators, the UFG and Walk begin from the same point, so every bounce is the same.
+    // Playback starts: the oscillators, the UFG, Walk and the pattern begin from the same point, so every bounce is the same.
     bool playing = false;
     if (auto* head = getPlayHead())
         if (const auto position = head->getPosition())
             playing = position->getIsPlaying();
     if (playing && ! wasPlaying) engine.startPlayback();
     wasPlaying = playing;
+
+    // Edits of the pattern made by hand (or while Logic stands still) are saved with the project. Edits by automation are
+    // heard, and gone at the next start.
+    {
+        const bool step = hands[HandNewStep].byHand(), all = hands[HandNewAll].byHand(), undo = hands[HandUndo].byHand();
+        engine.keepPattern (step || all || undo || ! playing, hands[HandLength].byHand());
+    }
+    const auto publish = [this]
+    {
+        if (engine.keptPattern() == savedCopy) return;                 // (only this thread writes savedCopy)
+        const juce::SpinLock::ScopedTryLockType lock (patternLock);
+        if (lock.isLocked()) savedCopy = engine.keptPattern();
+    };
 
     auto out = getBusBuffer (buffer, false, 0);
     const int numCh = out.getNumChannels(), n = buffer.getNumSamples();
@@ -94,6 +187,7 @@ void KayakAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::
         handleMidi (meta.getMessage());
     }
     if (pos < n) render (pos, n);
+    publish();
     for (int c = 2; c < numCh; ++c) out.clear (c, 0, n);
     midi.clear();
 }
@@ -107,6 +201,7 @@ void KayakAudioProcessor::getStateInformation (juce::MemoryBlock& destData)
 {
     auto state = apvts.copyState();
     state.setProperty ("zoom", zoom.load(), nullptr);
+    state.setProperty ("pattern", patternToText (savedPattern()), nullptr);
     state.setProperty ("preset", 0, nullptr);                          // the Preset menu entry (presets: milestone 3)
     if (auto xml = state.createXml())
     {
@@ -122,6 +217,8 @@ void KayakAudioProcessor::setStateInformation (const void* data, int sizeInBytes
         {
             const auto tree = juce::ValueTree::fromXml (*xml);
             apvts.replaceState (tree);
+            for (auto& h : hands) h.pressed = false;                   // (a button saved as pressed is not a press)
+            setPattern (patternFromText (tree.getProperty ("pattern").toString()));
             if (tree.hasProperty ("zoom")) setZoom ((int) tree["zoom"]);
         }
 }

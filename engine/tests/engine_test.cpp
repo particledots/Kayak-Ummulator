@@ -1,10 +1,13 @@
-// Self-test of the Kayak Ummulator engine (milestone 1). Run by every build; the build fails if any check fails.
+// Self-test of the Kayak Ummulator engine (milestones 1 and 2). Run by every build; the build fails if any check fails.
 
 #include "kayak/Engine.h"
+#include "kayak010/Engine.h"
 
 #include <chrono>
 #include <complex>
 #include <cstdio>
+#include <cstring>
+#include <set>
 #include <functional>
 #include <random>
 #include <string>
@@ -577,7 +580,7 @@ static void testPositions()
 
 static void testModulation()
 {
-    // A slow UFG must move each of the four shaping controls, its amount in both directions, and D-S (milestone 2) nothing
+    // A slow UFG and a pattern must each move all six, their amounts in both directions, and differently
     auto base = []
     {
         Params p = shaped (6.0f, 0.3f, 0.4f, 0.3f);
@@ -610,7 +613,10 @@ static void testModulation()
             amount (q) = a; source (q) = SrcUfg;
             CHECK (diff (p, q) > 0.01, "amount %d at %.1f changes the sound", n, a);
             source (q) = SrcDeltaSigma;
-            CHECK (diff (p, q) == 0.0, "amount %d from D-S does nothing yet", n);
+            CHECK (diff (p, q) > 0.01, "amount %d at %.1f from D-S changes the sound", n, a);
+            Params r = q;
+            source (r) = SrcUfg;
+            CHECK (diff (q, r) > 0.01, "amount %d: UFG and D-S are different sources", n);
         }
         ++n;
     }
@@ -622,7 +628,587 @@ static void testModulation()
     p.pitchAmt = 0.5f; p.pitchSrc = SrcUfg; p.rootSend = SendBoth; p.time = 0.0f; p.skew = 0.5f; p.ufgShape = 2.0f;
     const auto s = play (p, 57, 0.8);
     CHECK (offGrid (s.l, 220.0) < -60.0 && total (spectrum (s.l), 400.0) > 0.05 * total (spectrum (s.l)), "UFG at audio speed: through-zero FM, still in tune (%.0f dB off the series)", offGrid (s.l, 220.0));
-    std::printf ("modulation: the UFG moves Morph, Shift, Depth, Shape, pitch and the Mod, both ways; audio-rate FM stays in tune\n");
+    std::printf ("modulation: the UFG and the patterns move Morph, Shift, Depth, Shape, pitch and the Mod, both ways; audio-rate FM stays in tune\n");
+}
+
+// ------------------------------------------------------------------------------------------------ milestone 2
+
+// With the controls of milestone 2 at their defaults, every sample must be the one 0.1.0 gave (engine/tests/ref-0.1.0).
+static void testSameAs010()
+{
+    static_assert (sizeof (Params) == sizeof (kayak010::Params), "the settings are the same list");
+    std::mt19937 g (2027u);
+    auto r = [&] (float lo, float hi) { return std::uniform_real_distribution<float> (lo, hi) (g); };
+    auto n = [&] (int k) { return std::uniform_int_distribution<int> (0, k) (g); };
+    size_t compared = 0, different = 0;
+    double sound = 0.0;
+    const double rates[] = { 44100.0, 48000.0, 96000.0 };
+    for (int run = 0; run < 36; ++run)
+    {
+        Params p;
+        p.quality = run % 3;
+        auto change = [&]
+        {
+            // the two sources are chosen freely, but an Amount set to D-S stays at 0 (in 0.1.0 it had nothing to listen to)
+            auto amount = [&] (float& a, int& src) { src = n (1); a = src == SrcUfg ? r (-1, 1) : 0.0f; };
+            p.morph = r (0, 8); amount (p.morphAmt, p.morphSrc); p.freq = r (-24, 24); amount (p.pitchAmt, p.pitchSrc);
+            p.shift = r (0, 1); amount (p.shiftAmt, p.shiftSrc); p.depth = r (0, 1); amount (p.depthAmt, p.depthSrc);
+            p.shape = r (0, 1); amount (p.shapeAmt, p.shapeSrc); amount (p.modAmt, p.modSrc);
+            p.harmonic = r (-1, 1); p.order = r (0, 1); p.detune = r (-1, 1); p.follows = n (2);
+            p.time = r (-10, 5); p.walk = r (-1, 1); p.skew = r (0, 1); p.ufgShape = r (0, 3); p.ufgMode = n (1); p.ufgType = n (3);
+            p.keysTrig = n (1) != 0; p.trigger = n (3) == 0; p.root = r (-24, 24); p.rootSteps = n (2); p.rootFine = r (0, 12);
+            p.scaleSystem = n (2); p.scale = n (20); p.rootSend = n (3); p.drone = n (2) == 0; p.glide = n (1) ? r (0, 1) : 0.0f;
+            p.attack = r (0, 0.7f); p.release = r (0, 0.7f); p.velocity = r (0, 1); p.oscLevel = r (0, 1); p.modLevel = r (0, 1);
+            p.ufgLevel = r (0, 1); p.volume = r (-20, 6);
+            if (n (7) == 0) p.quality = n (2);
+        };
+        if (run >= 3) change();                                          // (the first three: the first-load sound)
+        const double sr = rates[(run / 3) % 3];
+        Engine now;
+        kayak010::Engine then;
+        auto give = [&]
+        {
+            kayak010::Params old;
+            std::memcpy (static_cast<void*> (&old), static_cast<const void*> (&p), sizeof p);
+            now.setParams (p);
+            then.setParams (old);
+        };
+        give();
+        now.prepare (sr, 256); then.prepare (sr, 256);
+        if (run % 4 == 1) { now.setScopeActive (true); then.setScopeActive (true); }
+        float a[2][256], b[2][256];
+        for (int blockNo = 0; blockNo < 700; ++blockNo)
+        {
+            if (run >= 3 && n (24) == 0) change();
+            give();
+            if (blockNo == 0 || n (14) == 0) { const int k = n (72) + 24; const float v = r (0.1f, 1.0f); now.noteOn (k, v); then.noteOn (k, v); }
+            if (n (10) == 0) for (int k = 24; k < 97; ++k) if (n (1)) { now.noteOff (k); then.noteOff (k); }
+            if (n (60) == 0) { now.startPlayback(); then.startPlayback(); }
+            if (n (30) == 0) { const float bend = r (-2, 2); now.pitchBend (bend); then.pitchBend (bend); }
+            float* x[2] = { a[0], a[1] };
+            float* y[2] = { b[0], b[1] };
+            const int len = 1 + n (255);
+            now.process (x, 2, len); then.process (y, 2, len);
+            for (int c = 0; c < 2; ++c) for (int i = 0; i < len; ++i)
+            {
+                ++compared;
+                sound += (double) b[c][i] * b[c][i];
+                if (std::memcmp (&a[c][i], &b[c][i], sizeof (float)) != 0) ++different;
+            }
+        }
+    }
+    CHECK (different == 0 && sound / (double) compared > 1.0e-3, "%zu of %zu samples differ from 0.1.0", different, compared);
+    std::printf ("same as 0.1.0: %zu samples of 36 random performances compared, %zu differ\n", compared, different);
+}
+
+static float knobFor (double ratio)                                      // the Harmonic setting that gives a ratio
+{
+    double lo = -1.0, hi = 1.0;
+    for (int i = 0; i < 60; ++i) { const double mid = 0.5 * (lo + hi); ((double) harmonicRatio ((float) mid) < ratio ? lo : hi) = mid; }
+    return ratio == 1.0 ? 0.0f : (float) (0.5 * (lo + hi));
+}
+static double circle (double a, double b) { const double d = a - b; return std::fabs (d - std::floor (d + 0.5)); }
+
+static void testEncoder()
+{
+    // Figs 9.3 to 9.5: the values printed at every clock, both the sampled ones and the running totals
+    struct Fig { const char* name; double ratio, phase; std::vector<double> s, out; };
+    const Fig figs[] = {
+        { "9.3", 0.95, 0.75, { 0, .02, .10, .21, .34, .50, .66, .79, .90, .98, 1, .98, .90, .79, .66, .50, .34, .21, .10, .02, 0 },
+          { 0, .02, .12, .33, .67, .17, .83, .62, .52, .50, .50, .48, .38, .17, .83, .33, .67, .88, .98, 0, 0 } },
+        { "9.4", 0.75, 0.375, { .85, .85, .15, .15, .85, .85, .15, .15, .85, .85, .15, .15, .85 }, { .85, .70, .85, 0, .85, .70, .85, 0, .85, .70, .85, 0, .85 } },
+        { "9.5", 0.618, 0.5, { .50, .84, 0, .90, .41, .23, .98, .06, .67, .69, .05, .98, .25, .39, .91, 0, .82, .52, .15, 1, .11 },
+          { .50, .34, .34, .24, .65, .88, .86, .92, .59, .28, .33, .31, .56, .95, .86, .86, .68, .20, .35, .35, .46 } } };
+    for (const auto& f : figs)
+    {
+        double total = 0.0, worstS = 0.0, worstOut = 0.0;
+        for (size_t k = 0; k < f.s.size(); ++k)
+        {
+            const double s = 0.5 + 0.5 * std::sin (6.283185307179586 * (f.phase + f.ratio * (double) k));
+            total = DeltaSigma::add (total, s);
+            worstS = std::max (worstS, std::fabs (s - f.s[k]));
+            worstOut = std::max (worstOut, circle ((double) DeltaSigma::value (DeltaSigma::toStep (total)), f.out[k]));
+        }
+        CHECK (worstS < 0.0085 && worstOut < 0.0125, "fig. %s: sampled values within %.4f, totals within %.4f", f.name, worstS, worstOut);
+    }
+    // The same through the engine: the Mod follows the UFG at that ratio, Chance at full plays every new total
+    auto encode = [] (double ratio, float time, int clocks)
+    {
+        Params p = drone();
+        p.follows = FollowUfg; p.order = 0.0f; p.harmonic = knobFor (ratio); p.chance = 1.0f; p.time = time; p.length = 14;
+        Player pl (p, -1, 48000.0, 16);
+        std::vector<double> got;
+        int was = pl.e.patternView().now;
+        while ((int) got.size() < clocks)
+        {
+            pl.run (p, 16.0 / 48000.0);
+            const auto v = pl.e.patternView();
+            if (v.now != was) { got.push_back ((double) v.value); was = v.now; }
+        }
+        return got;
+    };
+    double worst = 0.0;
+    for (double ratio : { 0.95, 0.75, 0.618 })
+    {
+        const auto got = encode (ratio, -4.0f, 64);
+        double total = 0.0;
+        for (size_t k = 0; k < got.size(); ++k)
+        {
+            total = DeltaSigma::add (total, 0.5 + 0.5 * std::sin (6.283185307179586 * ratio * (double) (k + 1)));
+            worst = std::max (worst, circle (got[k], total));
+        }
+    }
+    CHECK (worst < 0.001, "the engine's running total is off by %.5f after up to 64 clocks", worst);
+    const auto locked = encode (0.75, 1.0f, 2000);
+    double apart = 0.0;
+    for (size_t k = 4; k < locked.size(); ++k) apart = std::max (apart, circle (locked[k], locked[k - 4]));
+    CHECK (apart < 0.001, "at 4 : 3 the pattern repeats every four clocks (%.5f)", apart);
+    std::printf ("delta-sigma: figs 9.3, 9.4 and 9.5 number for number; the same through the engine (within %.5f)\n", worst);
+}
+
+static void testPattern()
+{
+    // Fig. 9.6, steps counted from 1 as printed
+    {
+        DeltaSigma d;
+        Pattern p;
+        p.length = 14;
+        d.load (p);
+        auto walk = [&] (int to) { while (d.pos + 1 != to) d.clock (0.3, 0.0f, 0.0f, true); };
+        auto is = [&] (int first, int last, int now) { return d.tape.start + 1 == first && d.tape.start + kLengths[d.tape.length] == last && d.pos + 1 == now; };
+        walk (7);  CHECK (is (1, 32, 7), "fig. 9.6, 01");
+        walk (10); CHECK (is (1, 32, 10), "fig. 9.6, 02");
+        d.setLength (3); CHECK (is (9, 12, 10), "fig. 9.6, 03");
+        walk (12); CHECK (is (9, 12, 12), "fig. 9.6, 04");
+        d.setLength (11); CHECK (is (5, 20, 12), "fig. 9.6, 05");
+        walk (16); CHECK (is (5, 20, 16), "fig. 9.6, 06");
+        d.setLength (7); CHECK (is (13, 20, 16), "fig. 9.6, 07");
+        bool unchanged = true;
+        for (int i = 0; i < 32; ++i) unchanged = unchanged && d.tape.step[i] == p.step[i];
+        CHECK (unchanged, "Length never changes the steps");
+        // every Length loops exactly that many steps, wherever it is changed, and stays inside the 32
+        int wrong = 0;
+        std::mt19937 g (5u);
+        for (int i = 0; i < 400; ++i)
+        {
+            const int setting = (int) (g() % kNumLengths);
+            d.setLength (setting);
+            std::set<int> seen;
+            for (int k = 0; k < 2 * kLengths[setting]; ++k) { d.clock (0.3, 0.0f, 0.0f, true); seen.insert (d.pos); }
+            if ((int) seen.size() != kLengths[setting] || *seen.begin() < 0 || *seen.rbegin() > 31) ++wrong;
+        }
+        CHECK (wrong == 0, "%d Length settings loop the wrong steps", wrong);
+    }
+    // Chance: locked at 0, all new at full, in proportion between; the original always comes back
+    {
+        DeltaSigma d;
+        const Pattern before = d.tape;
+        auto replaced = [&] (float chance)
+        {
+            int k = 0;
+            for (int i = 0; i < 4000; ++i) { d.clock (0.5 + 0.5 * std::sin (1.7 * i), chance, 0.0f, true); if (d.target != DeltaSigma::value (d.tape.step[d.pos])) ++k; }
+            return (double) k / 4000.0;
+        };
+        const double none = replaced (0.0f), some = replaced (0.3f), all = replaced (1.0f), after = replaced (0.0f);
+        CHECK (none == 0.0 && std::fabs (some - 0.3) < 0.03 && all > 0.99 && after == 0.0 && d.tape == before, "Chance 0, 30, 100%%: %.3f %.3f %.3f of the steps are new; back at 0: %.3f", none, some, all, after);
+    }
+    // Undo: 1024 edits, one by one; edits not kept are gone at the next start, with their undo
+    {
+        DeltaSigma d;
+        std::vector<Pattern> all { d.tape };
+        std::mt19937 g (9u);
+        auto edit = [&]
+        {
+            d.clock (0.37, 0.0f, 0.0f, true);
+            if (g() % 5 == 0) d.newAll ([&] (int) { return (double) (g() % 1000) * 0.001; }); else d.newStep ((double) (g() % 1000) * 0.001);
+            all.push_back (d.tape);
+        };
+        for (int i = 0; i < 1100; ++i) edit();
+        int wrong = 0, undone = 0;
+        while (d.undo()) { ++undone; if (d.tape != all[all.size() - 1 - (size_t) undone]) ++wrong; }
+        CHECK (undone == 1024 && wrong == 0, "Undo went back %d edits, %d wrong", undone, wrong);
+        CHECK (d.target == DeltaSigma::value (d.tape.step[d.pos]), "Undo is heard at once");
+        const Pattern before = d.tape;
+        edit(); edit(); edit();
+        d.keepSteps();
+        const Pattern kept = d.tape;
+        d.undo(); d.undo();
+        edit(); edit(); edit(); edit();
+        d.restart();
+        CHECK (d.tape == kept && d.pos == kept.start, "edits by automation end with the next start");
+        CHECK (d.undoSteps() == 1 && d.undo() && d.tape == before, "... and Undo still knows what came before them");
+        // simple case: undo still works across a start
+        DeltaSigma q;
+        const Pattern first = q.tape;
+        q.newStep (0.3); q.keepSteps(); q.restart();
+        CHECK (q.tape != first && q.undo() && q.tape == first, "a kept edit can still be undone after a start");
+    }
+    // Smooth: more steps glide as it rises, always the same ones, evenly spread
+    {
+        DeltaSigma d;
+        int last = 0;
+        bool more = true, even = true;
+        for (float sm : { 0.0f, 0.1f, 0.25f, 0.4f, 0.6f, 0.8f, 1.0f })
+        {
+            int k = 0, lo = 99, hi = 0;
+            for (int i = 0; i < 32; ++i) if (d.glides (i, sm)) ++k;
+            for (int i = 0; i + 8 <= 32; ++i) { int w = 0; for (int j = 0; j < 8; ++j) w += d.glides (i + j, sm) ? 1 : 0; lo = std::min (lo, w); hi = std::max (hi, w); }
+            more = more && (k > last || sm == 0.0f || k == 32);
+            even = even && hi - lo <= 1;
+            if (sm == 0.0f) CHECK (k == 0, "Smooth 0: no glide");
+            if (sm == 0.1f) CHECK (k > 0, "Smooth 10%% already glides");
+            last = k;
+        }
+        CHECK (more && even && last == 32, "Smooth: more and more steps glide, evenly spread, all at full (%d)", last);
+        // at full the output never stops moving and has no jump; at 0 it stands still between clocks
+        auto shape = [] (float sm)
+        {
+            DeltaSigma e;
+            double jump = 0.0; int still = 0, total = 0;
+            float was = e.stepped();
+            for (int c = 0; c < 16; ++c)
+            {
+                e.clock (0.4, 0.0f, sm, true);
+                for (int i = 0; i < 1000; ++i)
+                {
+                    e.tick (0.001f, i == 0, 0.5f, sm, 0.0f, 1.0f, 0.1f);
+                    const float v = e.stepped();
+                    jump = std::max (jump, (double) std::fabs (v - was)); ++total; if (v == was) ++still;
+                    was = v;
+                }
+            }
+            return std::pair<double, double> { jump, (double) still / total };
+        };
+        const auto stepped = shape (0.0f), gliding = shape (1.0f);
+        CHECK (stepped.first > 0.3 && stepped.second > 0.99 && gliding.first < 0.002 && gliding.second < 0.2, "Smooth 0: steps %.3f, still %.2f; 100%%: %.4f, %.2f", stepped.first, stepped.second, gliding.first, gliding.second);
+    }
+    // As a melody: Pitch Amount at full is five octaves; every step is exactly where it should be, and on the scale
+    {
+        Params p = drone();
+        p.pitchAmt = 1.0f; p.time = -7.0f; p.keysTrig = false;           // 1.02 Hz
+        for (int sys : { 0, 1 })
+        {
+            p.scaleSystem = sys; p.scale = 8;                            // "standard" scale 9
+            Player pl (p, 33);
+            double worst = 0.0;
+            for (int k = 0; k < 10; ++k)
+            {
+                pl.run (p, k == 0 ? 0.3 : 0.4785);
+                const auto v = pl.e.patternView();
+                CHECK (v.now == k % 8 && v.start == 0 && v.count == 8, "beat %d plays step %d of 8", k + 1, v.now + 1);
+                const double want = sys == 0 ? 60.0 * v.step[v.now] : (double) scales::quantise (1, 8, 60.0f * v.step[v.now]);
+                worst = std::max (worst, std::fabs (cents (pitchOf (pl.run (p, 0.5).l), hz (33.0 + want))));
+            }
+            CHECK (worst < 0.5, "pattern as pitch, system %d: worst error %.3f cents", sys, worst);
+        }
+    }
+    // Clocking by keys: one-shot, each key plays the next step, the first key plays the first; a chord counts once
+    {
+        Params p;
+        p.ufgMode = UfgOneShot; p.time = -3.0f;
+        Player pl (p);
+        std::vector<int> steps;
+        for (int k = 0; k < 10; ++k)
+        {
+            pl.e.noteOn (60, 1.0f); if (k == 4) pl.e.noteOn (64, 1.0f);
+            pl.run (p, 0.2);
+            steps.push_back (pl.e.patternView().now);
+            pl.e.noteOff (60); pl.e.noteOff (64);
+            pl.run (p, 0.1);
+        }
+        CHECK (steps == (std::vector<int> { 0, 1, 2, 3, 4, 5, 6, 7, 0, 1 }), "one-shot: every key plays the next step (%d %d %d ... %d %d)", steps[0], steps[1], steps[2], steps[8], steps[9]);
+        // looping: a key at the start of playback, even a little late, does not skip step 1
+        p = Params(); p.time = -7.0f;
+        Player q (p);
+        q.e.startPlayback();
+        q.run (p, 0.03);
+        q.e.noteOn (60, 1.0f);
+        q.run (p, 0.5);
+        const int one = q.e.patternView().now;
+        q.run (p, 0.98);
+        CHECK (one == 0 && q.e.patternView().now == 1, "a late first key: step %d, then %d", one + 1, q.e.patternView().now + 1);
+    }
+    // The buttons through the engine: also in silence, once per press, kept only when made by hand
+    {
+        Params p;
+        Player pl (p);
+        const Pattern first = pl.e.keptPattern();
+        auto press = [&] (bool Params::* button, double seconds, bool hand)
+        {
+            Params q = p;
+            q.*button = true;
+            for (double t = 0.0; t < seconds; t += 0.01) { if (hand) pl.e.keepPattern (true, false); pl.run (q, 0.01); }
+            pl.run (p, 0.02);
+        };
+        press (&Params::newAll, 0.1, true);
+        const Pattern a = pl.e.keptPattern();
+        std::set<int> kinds (a.step, a.step + 32);
+        int moved = 0;
+        for (int i = 0; i < 32; ++i) if (a.step[i] != first.step[i]) ++moved;
+        CHECK (kinds.size() >= 24 && moved >= 31, "New All in silence: %d different steps, %d replaced", (int) kinds.size(), moved);
+        press (&Params::newAll, 0.1, true);
+        CHECK (pl.e.keptPattern() != a, "New All again: another pattern");
+        press (&Params::undo, 0.1, true);
+        CHECK (pl.e.keptPattern() == a, "Undo: the one before");
+        press (&Params::newStep, 0.1, true);
+        moved = 0;
+        for (int i = 0; i < 32; ++i) if (pl.e.keptPattern().step[i] != a.step[i]) ++moved;
+        CHECK (moved == 1, "New Step replaces one step (%d)", moved);
+        press (&Params::undo, 1.0, true);                                // held: goes on stepping back
+        CHECK (pl.e.keptPattern() == first, "Undo held down goes back to the start");
+        press (&Params::newAll, 0.1, false);
+        const float changed = pl.e.patternView().step[3];
+        pl.e.startPlayback();
+        pl.run (p, 0.01);
+        CHECK (changed != DeltaSigma::value (first.step[3]) && pl.e.patternView().step[3] == DeltaSigma::value (first.step[3]), "an edit by automation lasts until the next start");
+        // Length: the same, separately from the steps
+        Params q = p; q.length = 3;
+        pl.run (q, 0.1);
+        CHECK (pl.e.keptPattern().length == 7 && pl.e.patternView().count == 4, "Length by automation is heard, not saved");
+        pl.e.keepPattern (true, true); pl.run (q, 0.1);
+        CHECK (pl.e.keptPattern().length == 7, "... nor when something else is kept later");
+        q.length = 11; pl.e.keepPattern (false, true); pl.run (q, 0.1);
+        CHECK (pl.e.keptPattern().length == 11, "Length by hand is saved with its window");
+    }
+    // First load, notes C: Mod and UFG are tuned 64 : 1. New All must still make varied patterns, and Chance varied steps
+    {
+        std::set<std::vector<int>> kinds;
+        int dull = 0;
+        for (int note : { -1, 60, 57 })
+        {
+            Params p, q;
+            q.newAll = true;
+            Player pl (p, note);
+            for (int i = 0; i < 10; ++i)
+            {
+                pl.e.keepPattern (true, true); pl.run (q, 0.05); pl.run (p, 0.21);
+                const Pattern a = pl.e.keptPattern();
+                kinds.insert (std::vector<int> (a.step, a.step + 32));
+                int turns = 0;
+                for (int k = 2; k < 32; ++k) if ((a.step[k] > a.step[k - 1]) != (a.step[k - 1] > a.step[k - 2])) ++turns;
+                if (turns < 5) ++dull;
+            }
+        }
+        CHECK (kinds.size() == 30 && dull == 0, "New All, 30 times: %d different patterns, %d of them plain staircases", (int) kinds.size(), dull);
+        for (int note : { 60, 57 })
+        {
+            Params p; p.chance = 1.0f; p.time = -3.0f;
+            Player pl (p, note);
+            std::set<int> values;
+            for (int i = 0; i < 24; ++i) { pl.run (p, 1.0 / 16.3516); values.insert ((int) (40.0f * pl.e.patternView().value)); }
+            CHECK (values.size() >= 10, "Chance at full on note %d: %d different values in 24 steps", note, (int) values.size());
+        }
+    }
+    // At audio speed Smooth is a filter: the higher, the duller
+    {
+        double was = 1.0e9;
+        bool duller = true;
+        for (float sm : { 0.0f, 0.3f, 0.6f, 1.0f })
+        {
+            DeltaSigma d;
+            Vec v;
+            const float hzNow = 750.0f, step_ = 1.0f / 192000.0f;
+            const float g1 = std::tan (3.14159265f * std::min (16000.0f, hzNow * std::exp2 (5.0f - 8.0f * sm)) * step_), g2 = 6.2832f * 3000.0f * step_;
+            for (int i = 0; i < 40000 * 4; ++i)
+            {
+                const bool c = i % 256 == 0;
+                if (c) d.clock (0.4, 0.0f, sm, true);
+                const float y = d.tick (1.0f / 256.0f, c, 1.0f, sm, 1.0f, g1, g2);
+                if (i % 4 == 0) v.push_back (y - 0.5f);
+            }
+            const auto s = spectrum (v);
+            const double high = total (s, 375.0) / total (s, 5.0);
+            duller = duller && high < was;
+            was = high;
+        }
+        CHECK (duller && was < 0.02, "Smooth at audio speed: a low-pass (%.4f of the energy left above 375 Hz)", was);
+    }
+    // Skew Mod: moves the peak with the steps, never the speed
+    {
+        Params p = drone();
+        p.time = -5.0f; p.keysTrig = false; p.ufgShape = 0.0f; p.skewMod = 1.0f; p.skew = 0.0f;
+        p.oscLevel = 0.0f; p.ufgLevel = 0.5f;
+        Player pl (p, -1, 48000.0, 32);
+        std::vector<double> starts;
+        int was = 0; double t = 0.0;
+        for (int i = 0; i < 6000; ++i) { pl.run (p, 32.0 / 48000.0); t += 32.0 / 48000.0; const int k = pl.e.patternView().now; if (k != was) { starts.push_back (t); was = k; } }
+        double off = 0.0;
+        for (size_t i = 1; i < starts.size(); ++i) off = std::max (off, std::fabs (starts[i] - starts[i - 1] - 32.0 / 130.8128));
+        CHECK (starts.size() >= 15 && off < 0.0015, "Skew Mod leaves the speed alone (%.4f s, %d cycles)", off, (int) starts.size());
+        Params q = p; q.skewMod = 0.0f;
+        const auto a = play (p, -1, 1.0), b = play (q, -1, 1.0);
+        double d = 0.0; for (size_t i = 0; i < a.l.size(); ++i) d = std::max (d, (double) std::fabs (a.l[i] - b.l[i]));
+        CHECK (d > 0.05, "Skew Mod changes the UFG's shape (%.3f)", d);
+    }
+    // Q-Trig: every new scale note starts a resting one-shot UFG; not without it, nor without a scale; no runaway
+    {
+        auto fired = [] (bool on, int system)
+        {
+            Params p = drone();
+            p.ufgMode = UfgOneShot; p.time = 0.0f; p.keysTrig = false; p.qTrig = on; p.scaleSystem = system; p.scale = 10;
+            Player pl (p, 48, 48000.0, 32);
+            pl.run (p, 0.1);
+            int k = 0;
+            for (int i = 0; i < 12; ++i)
+            {
+                p.freq = (float) (i + 1);
+                bool ran = false;
+                for (int b = 0; b < 100; ++b) { pl.run (p, 32.0 / 48000.0); ran = ran || pl.e.ufgPhase() >= 0.0f; }
+                if (ran) ++k;
+            }
+            return k;
+        };
+        CHECK (fired (true, 1) == 12 && fired (false, 1) == 0 && fired (true, 0) == 0, "Q-Trig: %d of 12 notes trigger", fired (true, 1));
+        Params p = drone();
+        p.qTrig = true; p.scaleSystem = 1; p.scale = 10; p.pitchAmt = 1.0f; p.smooth = 1.0f; p.time = -6.0f; p.keysTrig = false;
+        Player pl (p, 40, 48000.0, 64);
+        int moves = 0, was = 0;
+        for (int i = 0; i < 7500; ++i) { pl.run (p, 64.0 / 48000.0); const int k = pl.e.patternView().now; if (k != was) ++moves; was = k; }
+        CHECK (moves >= 5 && moves <= 21, "gliding pattern, Q-Trig and a scale together keep a sensible pace (%d steps in 10 s)", moves);
+    }
+    // Steps on the shaping controls do not click: compared with the brightest steady sound among them
+    {
+        Params p = shaped (7.0f, 0.0f, 0.0f, 0.0f);
+        p.time = -2.0f; p.keysTrig = false; p.volume = -6.0f;            // 33 steps a second
+        double steady = 0.0;
+        for (float at : { 0.0f, 0.25f, 0.5f }) { Params q = p; q.shift = 0.4f * at; q.depth = at; q.shape = 0.4f * at; const auto s = play (q, 45, 0.5); steady = std::max ({ steady, step (s.l), step (s.r) }); }
+        p.shiftAmt = 0.46f; p.depthAmt = 0.72f; p.shapeAmt = 0.46f; p.shiftSrc = p.depthSrc = p.shapeSrc = SrcDeltaSigma; p.time = -5.0f;
+        const auto s = play (p, 45, 3.0);
+        CHECK (std::max (step (s.l), step (s.r)) < 2.0 * steady, "pattern steps on Shift, Depth and Shape: biggest step %.4f (%.4f)", std::max (step (s.l), step (s.r)), steady);
+    }
+    std::printf ("pattern: fig. 9.6, Length, Chance, Smooth, New Step, New All, 1024 x Undo, keys, Skew Mod, Q-Trig, pitch on the scale\n");
+}
+
+static void testStretch()
+{
+    CHECK (stretchOf (1.0f) == 1.0f && stretchOf (6.0f) == 6.0f && std::fabs (stretchOf (2.55f) - 2.5f) < 0.02f && std::fabs (stretchOf (2.75f) - 2.75f) < 1.0e-4f, "Stretch settles near whole and half values");
+    float was = 0.0f; bool rises = true;
+    for (float k = 1.0f; k <= 6.0f; k += 0.01f) { rises = rises && stretchOf (k) >= was; was = stretchOf (k); }
+    CHECK (rises, "Stretch never turns back");
+    // Fig. 5.2: at every Stretch and every harmonic up to 26 times the fundamental, the tone is where the dot is
+    const double f = hz (45);
+    int dots = 0, wrong = 0;
+    for (float st = 1.0f; st <= 6.0f; st += 0.5f)
+        for (int n = 0; 1.0 + st * n <= 26.0; ++n)
+        {
+            Params p = drone();
+            p.stretch = st;
+            p.shift = n == 0 ? 0.0f : (float) ((-8.0 + std::sqrt (64.0 + 68.0 * n)) / 34.0) + 1.0e-6f;
+            const auto s = spectrum (play (p, 45, 0.7).l);
+            ++dots;
+            if (around (s, f * (1.0 + (double) st * n), 48000.0, 6) < 0.9999 * total (s)) { ++wrong; std::printf ("  stretch %.1f, harmonic %d: only %.4f where it should be\n", st, n + 1, around (s, f * (1.0 + (double) st * n)) / total (s)); }
+        }
+    CHECK (dots == 113 && wrong == 0, "fig. 5.2: %d of %d dots wrong", wrong, dots);
+    // No effect without Shift or Shape, whatever Depth does; at 2x only odd harmonics; the fundamental stays
+    {
+        Params p = shaped (7.0f, 0.0f, 0.8f, 0.0f), q = p;
+        q.stretch = 3.3f;
+        const auto a = play (p, 57, 0.5), b = play (q, 57, 0.5);
+        CHECK (a.l == b.l && a.r == b.r, "without Shift or Shape, Stretch changes nothing");
+        p = drone(); p.shift = 0.25f; p.shape = 0.5f; p.depth = 0.0f; p.stretch = 2.0f;
+        const auto s = spectrum (play (p, 57, 0.8).l);
+        double odd = 0.0; for (int n = 1; n < 80; n += 2) odd += around (s, 220.0 * n);
+        CHECK (odd > 0.9999 * total (s) && around (s, 220.0) > 1.0e-3 * total (s), "2x: only odd harmonics (%.5f)", odd / total (s));
+        p.shift = 0.0f; p.shape = 0.12f;
+        double lo = 1.0e30, hi = 0.0;
+        for (float st : { 1.0f, 1.3f, 2.0f, 3.7f, 6.0f }) { p.stretch = st; const auto t = spectrum (play (p, 57, 0.8).l); lo = std::min (lo, around (t, 220.0)); hi = std::max (hi, around (t, 220.0)); }
+        CHECK (hi / lo < 4.0, "the fundamental stays while the harmonics move (%.1f dB)", 10.0 * std::log10 (hi / lo));
+    }
+    // Turned up and back, the sound is the one from before: the harmonics line up again
+    {
+        Params p = drone(); p.shift = 0.3f; p.shape = 0.3f;
+        Player a (p, 45), b (p, 45);
+        a.run (p, 0.5); b.run (p, 0.5);
+        double worst = 0.0;
+        Params q = p;
+        for (int i = 0; i <= 100; ++i) { q.stretch = 1.0f + 2.5f * std::sin (0.0314159265f * (float) i); const auto s = b.run (q, 0.01); a.run (p, 0.01); worst = std::max ({ worst, step (s.l), step (s.r) }); }
+        a.run (p, 0.6); b.run (p, 0.6);
+        const auto x = a.run (p, 0.3), y = b.run (p, 0.3);
+        double d = 0.0, still = step (x.l); for (size_t i = 0; i < x.l.size(); ++i) d = std::max (d, (double) std::fabs (x.l[i] - y.l[i]));
+        CHECK (d < 0.002, "Stretch up and back again: difference %.5f", d);
+        CHECK (worst < 4.0 * still, "sweeping Stretch does not click (%.4f, still %.4f)", worst, still);
+    }
+    // Aliasing, stretched
+    double alias = -200.0;
+    for (int note : { 45, 69, 81 }) for (float st : { 2.0f, 3.0f, 6.0f }) for (float m : { 6.0f, 7.0f }) for (float sh : { 0.0f, 0.5f })
+    {
+        Params p = shaped (m, sh, 0.4f, 0.6f);
+        p.stretch = st;
+        alias = std::max (alias, offGrid (play (p, note, 0.8).l, hz (note)));
+    }
+    CHECK (alias < -60.0, "Stretch: aliasing %.0f dB", alias);
+    std::printf ("stretch: all %d dots of fig. 5.2; the fundamental stays; back at 1x the sound returns; aliasing %.0f dB\n", dots, alias);
+}
+
+static void testDamped()
+{
+    // Synced by a UFG on the Root: the OSC at 'ratio' of it. When it locks, everything lies on multiples of UFG / 2.
+    auto synced = [] (double ratio, float damped)
+    {
+        Params p = drone();
+        p.rootSend = SendUfg; p.time = 0.0f; p.damped = damped; p.keysTrig = false; p.ufgShape = 2.0f;
+        p.freq = (float) (12.0 + 12.0 * std::log2 (ratio));              // Freq counts from note 48 here; the UFG plays note 60
+        return p;
+    };
+    double leastFree = 0.0, worstLock = -200.0;
+    for (double ratio : { 0.47, 1.04, 1.46, 2.05 })
+    {
+        const double base = hz (60) * 0.5;
+        const auto free = play (synced (ratio, 0.0f), 60, 0.8, 1.0).l;
+        leastFree = std::min (leastFree, offGrid (free, base));
+        for (float d : { 0.1f, 0.25f, 0.5f, 1.0f }) worstLock = std::max (worstLock, offGrid (play (synced (ratio, d), 60, 0.8, 1.0).l, base));
+    }
+    CHECK (leastFree > -7.0 && worstLock < -40.0, "damped sync locks to 1/2, 1/1, 3/2 and 2/1 from 10%% up: off the lock %.0f dB (free: %.1f dB)", worstLock, leastFree);
+    // Subharmonic lock: 0.52 is pulled to exactly half the UFG at a low setting; at full it restarts every cycle
+    {
+        const auto s = spectrum (play (synced (0.52, 0.1f), 60, 0.8, 1.0).l);
+        CHECK (around (s, 0.5 * hz (60)) > 0.2 * total (s), "at 10%% an OSC near half speed sounds the octave below the UFG");
+        for (double ratio : { 0.7, 1.31, 2.4, 3.77, 6.6 })
+        {
+            const double off = offGrid (play (synced (ratio, 1.0f), 60, 0.8, 1.0).l, hz (60));
+            CHECK (off < -55.0, "at 100%% (hard sync, OSC at %.2f) everything is on the UFG's pitch: %.0f dB", ratio, off);
+        }
+    }
+    // Pulsar aliasing, higher up
+    double alias = -200.0;
+    for (int note : { 48, 60, 72 }) for (double ratio : { 1.37, 3.21, 7.3 }) for (float form : { 0.0f, 1.0f, 2.0f, 3.0f })
+    {
+        Params p = synced (ratio, 1.0f);
+        p.ufgShape = form; p.depth = 0.4f; p.shape = 0.2f;
+        p.rootSend = SendBoth; p.freq = (float) (12.0 * std::log2 (ratio));
+        alias = std::max (alias, offGrid (play (p, note, 0.8, 1.0).l, hz (note)));
+    }
+    CHECK (alias < -50.0, "pulsar aliasing %.0f dB", alias);
+    // The UFG opens and closes the OSC: fully at 100%, in part below; the Mod and the UFG's own level are left alone
+    {
+        Params p = drone();
+        p.time = -6.0f; p.keysTrig = false; p.ufgShape = 2.0f; p.damped = 1.0f; p.rootSend = SendOsc;
+        Player pl (p, 69);
+        pl.e.startPlayback();
+        const auto s = pl.run (p, 1.0);
+        const size_t cycle = (size_t) (48000.0 / 2.0439);
+        const double shut = rms (s.l, cycle - 300, cycle + 300), open = rms (s.l, cycle / 2 - 300, cycle / 2 + 300);
+        CHECK (dB (shut / open) < -40.0, "100%%: closed between the UFG's cycles (%.0f dB)", dB (shut / open));
+        p.damped = 0.5f;
+        Player h (p, 69);
+        h.e.startPlayback();
+        const auto t = h.run (p, 1.0);
+        CHECK (std::fabs (dB (rms (t.l, cycle - 300, cycle + 300) / rms (t.l, cycle / 2 - 300, cycle / 2 + 300)) + 6.0) < 0.5, "50%%: half closed");
+    }
+    // One-shot with keys: a plucked note, silent at rest although the key is held; retriggering does not click
+    {
+        Params p;
+        p.damped = 1.0f; p.ufgMode = UfgOneShot; p.time = -5.0f; p.skew = 0.1f; p.volume = 0.0f;
+        Player pl (p, 57);
+        const auto s = pl.run (p, 1.0);
+        CHECK (rms (s.l, 1000, 5000) > 0.1 && peak (Vec (s.l.end() - 9600, s.l.end())) < 1.0e-4, "one-shot: a pluck, then silence");
+        Params st = p; st.damped = 0.0f;
+        const double steady = step (play (st, 57, 0.3).l);
+        double worst = 0.0;
+        for (int i = 0; i < 30; ++i) { pl.e.noteOn (57, 1.0f); const auto a = pl.run (p, 0.031 + 0.0017 * i); worst = std::max ({ worst, step (a.l), step (a.r) }); }
+        CHECK (worst < 3.0 * steady, "retriggered plucks: biggest step %.4f (a steady tone %.4f)", worst, steady);
+    }
+    std::printf ("damped / pulsar: locks to 1/2, 1/1, 3/2, 2/1 from 10%% (%.0f dB); hard sync at full; aliasing %.0f dB; gates fully\n", worstLock, alias);
 }
 
 // ------------------------------------------------------------------------------------------------ playing
@@ -742,6 +1328,8 @@ static void testRepeatable()
     {
         Params p = shaped (5.3f, 0.2f, 0.9f, 0.4f);                      // XPM, near chaos: any difference would grow
         p.drone = false; p.walk = 0.8f; p.time = -5.0f; p.depthAmt = 0.4f; p.detune = 0.5f; p.release = 0.6f;
+        p.chance = 0.5f; p.smooth = 0.4f; p.pitchAmt = 0.4f; p.shapeAmt = 0.4f; p.shapeSrc = SrcDeltaSigma; p.skewMod = 0.5f;
+        p.damped = 0.3f; p.stretch = 1.7f; p.qTrig = true; p.scaleSystem = 1; p.scale = 7;
         return p;
     };
     const Params p = busy();
@@ -781,7 +1369,7 @@ static void testRepeatable()
     open.run (p, 0.5);
     const double withPanel = far (a, bounce (open));
     CHECK (withPanel < 2.0e-5, "with the panel open: difference %.7f", withPanel);
-    // a drone, started again while it sounds: the same from a few hundredths of a second on
+    // a drone, started again while it sounds: the same as soon as the limiter has let go of what came before
     Params q = p;
     q.drone = true;
     Player d (q);
@@ -791,7 +1379,7 @@ static void testRepeatable()
     d.e.startPlayback();
     const auto y = d.run (q, 2.0);
     double late = 0.0;
-    for (size_t i = 12000; i < x.l.size(); ++i) late = std::max (late, (double) std::fabs (x.l[i] - y.l[i]));
+    for (size_t i = 36000; i < x.l.size(); ++i) late = std::max (late, (double) std::fabs (x.l[i] - y.l[i]));
     CHECK (late < 5.0e-4, "a drone after restarting playback: difference %.6f", late);
     std::printf ("repeatable: bounce after bounce the same (largest difference %.1e)\n", std::max (again, withPanel));
 }
@@ -817,6 +1405,8 @@ static void testSafety()
                 p.shiftAmt = -1.0f; p.depthAmt = -1.0f; p.shapeAmt = -1.0f; p.pitchAmt = 1.0f; p.pitchSrc = SrcUfg; p.modAmt = 1.0f;
                 p.time = 3.0f; p.skew = 0.0f;
                 watch (play (p, note, q == 1 ? 6.0 : 1.0));
+                p.stretch = 6.0f; p.damped = 0.5f; p.chance = 1.0f; p.pitchSrc = p.depthSrc = p.modSrc = SrcDeltaSigma; p.skewMod = 1.0f;
+                watch (play (p, note, q == 1 ? 6.0 : 1.0));
             }
     // Every control thrown about at random, with notes
     for (double sr : { 44100.0, 96000.0 })
@@ -835,6 +1425,10 @@ static void testSafety()
             p.keysTrig = n (1) != 0; p.trigger = n (3) == 0; p.root = r (-84, 84); p.rootSteps = n (2); p.rootFine = r (0, 12);
             p.scaleSystem = n (2); p.scale = n (20); p.rootSend = n (3); p.drone = n (3) != 0; p.glide = r (0, 1);
             p.attack = r (0, 1); p.release = r (0, 1); p.velocity = r (0, 1); p.oscLevel = r (0, 1); p.modLevel = r (0, 1);
+            p.stretch = r (1, 6); p.damped = r (0, 1); p.qTrig = n (1) != 0; p.skewMod = r (-1, 1);
+            p.morphSrc = n (1); p.shiftSrc = n (1); p.depthSrc = n (1); p.shapeSrc = n (1); p.modSrc = n (1);
+            p.length = n (14); p.smooth = r (0, 1); p.chance = r (0, 1); p.newStep = n (3) == 0; p.newAll = n (5) == 0; p.undo = n (3) == 0;
+            if (n (3) == 0) pl.e.keepPattern (n (1) != 0, n (1) != 0);
             p.ufgLevel = r (0, 1); p.volume = r (-60, 6); if (n (20) == 0) p.quality = n (2);
             if (n (2) == 0) pl.e.noteOn (n (127), r (0, 1));
             if (n (2) == 0) pl.e.noteOff (n (127));
@@ -862,6 +1456,8 @@ static void testCpu()
         p.quality = q; p.modLevel = 0.5f; p.ufgLevel = 0.5f; p.order = 0.6f; p.harmonic = 0.3f; p.detune = 0.4f;
         p.shiftAmt = p.depthAmt = p.shapeAmt = p.morphAmt = p.pitchAmt = p.modAmt = 0.4f; p.pitchSrc = SrcUfg;
         p.time = -2.0f; p.walk = 0.5f; p.scaleSystem = 2; p.rootSend = SendBoth;
+        p.stretch = 1.7f; p.damped = 0.6f; p.chance = 0.5f; p.smooth = 0.5f; p.skewMod = 0.4f; p.qTrig = true;
+        p.depthSrc = p.pitchSrc = p.modSrc = SrcDeltaSigma;
         Player pl (p, 57);
         double best = 1.0e9;
         for (int k = 0; k < 4; ++k)
@@ -877,6 +1473,7 @@ static void testCpu()
 
 int main()
 {
+    testSameAs010();
     testCentre();
     testPitch();
     testScales();
@@ -884,6 +1481,10 @@ int main()
     testUfg();
     testPositions();
     testModulation();
+    testEncoder();
+    testPattern();
+    testStretch();
+    testDamped();
     testPlaying();
     testClicks();
     testRepeatable();

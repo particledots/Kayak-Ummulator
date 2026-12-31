@@ -35,6 +35,12 @@ float harmonicRatio (float knob)
 float detuneCents (float knob) { return 100.0f * amountCurve (knob); }
 float biasHz (float knob)      { return 5.0f * amountCurve (knob); }
 
+float stretchOf (float knob)
+{
+    const float half = 2.0f * clampf (knob, 1.0f, 6.0f), n = std::floor (half + 0.5f), d = 2.0f * (half - n);
+    return 0.5f * (n + (d < 0.0f ? -0.5f : 0.5f) * std::pow (std::fabs (d), 2.2f));
+}
+
 void orderBlend (float order, int& first, float& second)
 {
     const float x = clampf (order, 0.0f, 1.0f) * (float) (kNumOrders - 1);
@@ -88,6 +94,13 @@ void Engine::reset()
     lastNote = 48;
     pitch = 48.0;
     velTarget = 1.0f;
+    newStepWas = params.newStep; newAllWas = params.newAll; undoWas = params.undo;
+    live = false;
+    drift = 0.0;
+    ds.restart();
+    dsNow = ds.target;
+    sinceStart = 1 << 30;
+    quietStart = false;
     ufg.restart (params.ufgMode == UfgLoop);
     walkPos = walkNow = 0.0f; walkClock = 0.0; rng = 0x2545F491u;
     snapControls();
@@ -95,6 +108,7 @@ void Engine::reset()
     restartSound();
     for (auto& pair : decim) for (auto& d : pair) d.reset();
     for (int c = 0; c < 2; ++c) dcX[c] = dcY[c] = 0.0;
+    showPattern();
     limiter = 1.0f;
     joinL = joinR = rawL = rawR = 0.0f;
     joinNext = false;
@@ -105,12 +119,16 @@ void Engine::reset()
 void Engine::setParams (const Params& p)
 {
     params = p;
+    stretchTo = stretchOf (p.stretch);
 }
 
 // Both oscillators, their filters and the folder's slow turn at their starting point.
 void Engine::restartSound()
 {
     ph = psi = bias = 0.0;
+    pullPh = pullPsi = 0.0;
+    dsMean = 0.5f;
+    crossNow = 0.0;
     mod.reset();
     fFb = fMod = fCross = {};
     lastSine = 0.0f;
@@ -120,12 +138,107 @@ void Engine::restartSound()
 
 void Engine::startPlayback()
 {
+    ds.restart();
+    dsNow = ds.target;
+    drift = 0.0;
+    sinceStart = 1 << 30;
+    quietStart = false;
     ufg.restart (params.ufgMode == UfgLoop);
     walkPos = walkNow = 0.0f; walkClock = 0.0; rng = 0x2545F491u;
     snapControls();
     updateUfgSpeed (1.0f);
     restartSound();
     joinNext = true;
+}
+
+// ------------------------------------------------------------------------------------------------ the pattern
+
+void Engine::loadPattern (const Pattern& p)
+{
+    ds.load (p);
+    dsNow = ds.target;
+    newStepWas = params.newStep; newAllWas = params.newAll; undoWas = params.undo;
+    showPattern();
+}
+
+void Engine::showPattern()
+{
+    for (int i = 0; i < Pattern::kSteps; ++i) viewStep[i].store (DeltaSigma::value (ds.tape.step[i]), std::memory_order_relaxed);
+    viewStart.store (ds.tape.start, std::memory_order_relaxed);
+    viewCount.store (kLengths[ds.tape.length], std::memory_order_relaxed);
+    viewNow.store (ds.pos, std::memory_order_relaxed);
+    viewValue.store (ds.target, std::memory_order_relaxed);
+}
+
+Engine::PatternView Engine::patternView() const
+{
+    PatternView v;
+    for (int i = 0; i < Pattern::kSteps; ++i) v.step[i] = viewStep[i].load (std::memory_order_relaxed);
+    v.start = viewStart.load (std::memory_order_relaxed);
+    v.count = viewCount.load (std::memory_order_relaxed);
+    v.now = viewNow.load (std::memory_order_relaxed);
+    v.value = viewValue.load (std::memory_order_relaxed);
+    return v;
+}
+
+// Length and Undo, once per project sample. Undo held down goes on stepping back.
+void Engine::patternControls()
+{
+    if (ds.setLength (params.length)) windowMoved = true;
+    if (params.undo)
+    {
+        if (! undoWas) { ds.undo(); undoHeld = 0; stepsEdited = true; }
+        else if (++undoHeld >= (int) (0.5 * sr))
+        {
+            ds.undo();
+            stepsEdited = true;
+            undoHeld -= (int) (0.12 * sr);
+        }
+    }
+    undoWas = params.undo;
+}
+
+// A UFG that is tuned by its own knob is never exactly in step with the Mod on the module. Here both can land on the same
+// numbers (first load with any C: 64 : 1), and every clock would read the same value. So a free UFG reads the Mod a
+// twentieth of a cycle later at every clock, the beat of fig. 9.3. With the UFG on Root, or the Mod following the UFG,
+// ratios are meant to be exact and stay so (fig. 9.4).
+double Engine::patternDrift() const
+{
+    const bool free = (params.rootSend == SendOsc || params.rootSend == SendNone) && params.follows != FollowUfg;
+    return free ? 0.05 * (double) (1.0f - dsFast) : 0.0;
+}
+
+// How Smooth and the corners of the steps behave at this clock speed.
+void Engine::patternFilters (float clockHz)
+{
+    dsFast = clampf (std::log2 (std::max (1.0f, clockHz) * 0.05f), 0.0f, 1.0f);
+    if (dsFast > 0.0f) dsSmoothG = prewarp (std::min (clockHz * std::exp2 (5.0f - 8.0f * params.smooth), 16000.0f) * osStep);
+    dsEdgeG = std::min (0.5f, 6.2832f * clampf (4.0f * clockHz, 300.0f, 12000.0f) * osStep);
+}
+
+// One oversampled step of the UFG and of the pattern that it clocks.
+float Engine::tickUfg (double inc, bool loop, bool held)
+{
+    skewNow = sSkewD.v == 0.0f ? sSkew.v : clampf (sSkew.v + sSkewD.v * dsNow, 0.0f, 1.0f);
+    const float u = ufg.tick (inc, skewNow, sForm.v, loop, params.ufgType, held, jumpDecay);
+    bool clocked = false;
+    if (ufg.began != Ufg::None)
+    {
+        // Q-Trig restarts the UFG without moving the pattern on (a pattern on the pitch would chase itself); keys that
+        // arrive together count once.
+        const bool natural = ufg.began == Ufg::Natural;
+        clocked = natural || (! quietStart && sinceStart > (int) (0.005 * sr));
+        quietStart = false;
+        if (clocked)
+        {
+            if (live) drift += patternDrift();
+            const double s = live ? 0.5 + 0.5 * mod.sampleAt ((1.0 - ufg.ago) * modInc + drift, crossNow) : -1.0;
+            ds.clock (s < 0.0 && live ? 0.0 : std::min (1.0, s), params.chance, params.smooth, natural);
+        }
+        sinceStart = 0;
+    }
+    dsNow = ds.tick ((float) inc, clocked, (float) ufg.ago, params.smooth, dsFast, dsSmoothG, dsEdgeG);
+    return u;
 }
 
 // ------------------------------------------------------------------------------------------------ notes
@@ -152,7 +265,7 @@ void Engine::noteOn (int note, float velocity)
     gate = true;
     if (params.keysTrig)
     {
-        const float sk = clampf (params.skew, 0.002f, 0.998f);
+        const float sk = clampf (sSkewD.v == 0.0f ? params.skew : skewNow, 0.002f, 0.998f);
         ufg.trigger (params.ufgType, sk);
         if (fromSilence) ufg.jump = 0.0f; else ufg.absorb (sk, params.ufgShape);
         if (fromSilence) ufg.value = 0.0f;
@@ -210,6 +323,7 @@ namespace
         return m < 2.0f ? kMorphHi : kMorphLo;
     }
     float ufgAmount (float amount, int source) { return source == SrcUfg ? amountCurve (amount) : 0.0f; }
+    float dsAmount (float amount, int source)  { return source == SrcDeltaSigma ? amountCurve (amount) : 0.0f; }
     float rootSteps (float st, int steps)
     {
         return steps == StepsSemitones ? std::round (st) : (steps == StepsOctaves ? 12.0f * std::round (st / 12.0f) : st);
@@ -225,6 +339,11 @@ void Engine::snapControls()
     sShift.v = p.shift; sDepth.v = p.depth; sShape.v = p.shape;
     sMorphA.v = ufgAmount (p.morphAmt, p.morphSrc); sShiftA.v = ufgAmount (p.shiftAmt, p.shiftSrc);
     sDepthA.v = ufgAmount (p.depthAmt, p.depthSrc); sShapeA.v = ufgAmount (p.shapeAmt, p.shapeSrc);
+    sMorphD.v = dsAmount (p.morphAmt, p.morphSrc); sShiftD.v = dsAmount (p.shiftAmt, p.shiftSrc);
+    sDepthD.v = dsAmount (p.depthAmt, p.depthSrc); sShapeD.v = dsAmount (p.shapeAmt, p.shapeSrc);
+    sFmD.v = dsAmount (p.pitchAmt, p.pitchSrc); sModD.v = dsAmount (p.modAmt, p.modSrc);
+    sSkewD.v = amountCurve (p.skewMod);
+    sStretch.v = stretchTo; sDamp.v = p.damped;
     sBias.v = biasHz (p.detune);
     sVel.v = velGain (velTarget, p.velocity);
     sBend.v = bendTarget;
@@ -236,6 +355,7 @@ void Engine::snapControls()
     sVol.v = volumeGain (p.volume);
     sOsc.v = 1.0e9f;                                                     // (these two are taken as they are at the next sample)
     modSnap = true;
+    qReady = false;
 }
 
 // Where the pitch is now: the played note (gliding), pitch bend, Root.
@@ -276,12 +396,14 @@ void Engine::updateUfgSpeed (float coef)
     sUfg.next (clampf (oct, -8.0f, 13.6f), coef);
     sSkew.next (p.skew, cCtl);
     sForm.next (p.ufgShape, cCtl);
+    sSkewD.next (amountCurve (p.skewMod), cCtl);
+    if (sinceStart < (1 << 30)) ++sinceStart;
 
     const bool pressed = p.trigger && ! buttonWas;
     buttonWas = p.trigger;
     if (pressed)
     {
-        const float sk = clampf (sSkew.v, 0.002f, 0.998f);
+        const float sk = clampf (sSkewD.v == 0.0f ? sSkew.v : skewNow, 0.002f, 0.998f);
         ufg.trigger (p.ufgType, sk);
         ufg.absorb (sk, sForm.v);
     }
@@ -292,10 +414,12 @@ void Engine::tickIdle()
 {
     movePitch();
     updateUfgSpeed (cPitch);
+    patternControls();
+    newStepWas = params.newStep; newAllWas = params.newAll;               // (a press is dealt with in renderSample)
     const double inc = std::exp2 ((double) sUfg.v) * (double) osStep;
     const bool held = gate || params.trigger;
-    for (int k = 0; k < factor; ++k)
-        ufg.tick (inc, sSkew.v, sForm.v, params.ufgMode == UfgLoop, params.ufgType, held, jumpDecay);
+    patternFilters (std::exp2 (sUfg.v));
+    for (int k = 0; k < factor; ++k) tickUfg (inc, params.ufgMode == UfgLoop, held);
 }
 
 // ------------------------------------------------------------------------------------------------ one project sample
@@ -307,22 +431,36 @@ void Engine::renderSample (float& left, float& right)
     // ---- pitch
     movePitch();
     updateUfgSpeed (cPitch);
+    patternControls();
     const float ufgHzNow = std::exp2 (sUfg.v);
+    patternFilters (ufgHzNow);
 
     const float root = (float) pitch + sBend.v + sRoot.v;
     const bool oscRoot = p.rootSend == SendOsc || p.rootSend == SendBoth;
     // A slow UFG moves pitch in octaves; between 20 and 40 Hz that hands over to through-zero FM (manual p. 40).
     const float asFm = clampf (std::log2 (std::max (1.0f, ufgHzNow) * 0.05f), 0.0f, 1.0f);
     const float pitchA = sFm.next (ufgAmount (p.pitchAmt, p.pitchSrc), cCtl);
-    float offset = p.freq + 60.0f * pitchA * (1.0f - asFm) * modulo;
+    const float pitchD = sFmD.next (dsAmount (p.pitchAmt, p.pitchSrc), cCtl);
+    float offset = p.freq + 60.0f * pitchA * (1.0f - asFm) * modulo + 60.0f * pitchD * (1.0f - asFm) * ds.stepped();
     if (oscRoot && p.scaleSystem != 0)
     {
         if (offset != qIn || p.scaleSystem != qSys || p.scale != qScale)
         {
+            const float was = qOut;
             qIn = offset; qSys = p.scaleSystem; qScale = p.scale;
             qOut = scales::quantise (qSys, qScale, offset);
+            // Q-Trig: every new note of the scale starts the UFG again (not if it has only just begun)
+            if (p.qTrig && qReady && live && qOut != was && sinceStart > (int) (0.005 * sr))
+            {
+                const float sk = clampf (skewNow, 0.002f, 0.998f);
+                ufg.trigger (p.ufgType, sk);
+                ufg.absorb (sk, sForm.v);
+                quietStart = ufg.pending != Ufg::None;
+                sinceStart = 0;
+            }
         }
         offset = qOut;
+        qReady = true;
     }
     if (sOsc.v > 1.0e8f) sOsc.v = offset;
     sOsc.next (offset, cPitch);
@@ -335,6 +473,8 @@ void Engine::renderSample (float& left, float& right)
     sHarm.next (p.harmonic, cCtl);
     float ratio = harmonicRatio (sHarm.v);
     if (modA != 0.0f) ratio *= std::exp2 (5.0f * modA * (1.0f - asFm) * modulo);
+    const float modD = sModD.next (dsAmount (p.modAmt, p.modSrc), cCtl);
+    if (modD != 0.0f) ratio *= std::exp2 (5.0f * modD * (1.0f - asFm) * ds.stepped());
     float quant = ratio;
     int o1; float second;
     orderBlend (p.order, o1, second);
@@ -352,7 +492,25 @@ void Engine::renderSample (float& left, float& right)
     for (int i = 0; i < 4; ++i)
         fades[i] = clampf ((20000.0f - modBase * mod.ratioOf (mod.slot[i])) * (1.0f / 3000.0f), 0.0f, 1.0f);
 
+    // ---- New Step and New All: running totals of the Mod, from an arbitrary point of its cycle
+    modInc = (double) (modBase * osStep);
+    if ((p.newStep && ! newStepWas) || (p.newAll && ! newAllWas))
+    {
+        ModOsc copy = mod;
+        if (! live) copy.reset();                                        // (at rest its phase depends on the panel being open)
+        const double from = 720.0 * (double) ds.chanceDraw(), beat = patternDrift() * (0.6 + 2.0 * (double) ds.chanceDraw());
+        const double perClock = modInc / std::max (1.0e-9, (double) ufgHzNow * (double) osStep) + beat;
+        auto next = [&] (int k) { return clampf ((float) (0.5 + 0.5 * copy.sampleAt (from + perClock * (double) k, 0.0)), 0.0f, 1.0f); };
+        if (p.newAll && ! newAllWas) ds.newAll (next);
+        else ds.newStep (next (0));
+        stepsEdited = true;
+    }
+    newStepWas = p.newStep; newAllWas = p.newAll;
+
     // ---- smoothed controls
+    const float dMorph = sMorphD.next (dsAmount (p.morphAmt, p.morphSrc), cCtl), dShift = sShiftD.next (dsAmount (p.shiftAmt, p.shiftSrc), cCtl);
+    const float dDepth = sDepthD.next (dsAmount (p.depthAmt, p.depthSrc), cCtl), dShape = sShapeD.next (dsAmount (p.shapeAmt, p.shapeSrc), cCtl);
+    const float damp = sDamp.next (p.damped, cCtl);
     const float mMorph = sMorph.next (usableMorph (p.morph), cCtl), aMorph = sMorphA.next (ufgAmount (p.morphAmt, p.morphSrc), cCtl);
     const float mShift = sShift.next (p.shift, cCtl), aShift = sShiftA.next (ufgAmount (p.shiftAmt, p.shiftSrc), cCtl);
     const float mDepth = sDepth.next (p.depth, cCtl), aDepth = sDepthA.next (ufgAmount (p.depthAmt, p.depthSrc), cCtl);
@@ -367,43 +525,76 @@ void Engine::renderSample (float& left, float& right)
 
     const double ufgInc = (double) ufgHzNow * (double) osStep;
     const bool loop = p.ufgMode == UfgLoop, held = gate || p.trigger;
-    const float inc = osc * osStep, stretch = 1.0f;                       // (Stretch joins in milestone 2)
+    const float inc = osc * osStep, stretch = sStretch.next (stretchTo, cPitch);
     const float fmDeep = 8.0f * pitchA * asFm, modFm = 8.0f * modA * asFm;
+    const float fmDeepD = 8.0f * pitchD * asFm, modFmD = 8.0f * modD * asFm;
     const float topShift = std::min (25.0f, std::max (0.0f, (16000.0f / osc - 1.0f) / stretch));
-    const float topFold = std::max (0.0f, (14000.0f / osc - 3.0f) / stretch);
+    const float topFold = std::max (0.0f, 14000.0f / osc / stretch - 3.0f);
     const float meanCoef = std::min (1.0f, 60.0f * osStep);
+    // Damped sync: a correction of phase is let out over up to half a UFG cycle, shrinking to an instant at full.
+    float pullRate = 0.0f;
+    if (damp > 0.0f || pullPh != 0.0 || pullPsi != 0.0)
+    {
+        const float slack = (1.0f - damp) * (1.0f - damp) * (1.0f - damp);
+        const float least = pullSoft ? 0.001f / osStep : 0.375f * (float) factor;       // (softer when a key cuts into a cycle)
+        pullRate = 1.0f - std::exp (-1.0f / (least + slack * 0.5f / std::max (1.0e-9f, (float) ufgInc)));
+    }
+    // At a whole or half Stretch the harmonics are drawn into line with the fundamental.
+    if (const int twice = (int) std::lround (2.0f * stretch); std::fabs (2.0f * stretch - (float) twice) < 1.0e-4f)
+    {
+        const double parts = (twice & 1) ? 2.0 : 1.0, off = parts * (psi - 0.5 * (double) twice * ph), err = off - std::floor (off + 0.5);
+        if (std::fabs (err) > 1.0e-7) psi = wrap1 (psi - err / parts * (double) cCtl);
+    }
 
     float bufL[kMaxFactor], bufR[kMaxFactor];
     float yS = 0.0f, yC = 0.0f, m = 0.0f;
     for (int k = 0; k < factor; ++k)
     {
         // ---- the UFG and what it moves
-        const float u = ufg.tick (ufgInc, sSkew.v, sForm.v, loop, p.ufgType, held, jumpDecay);
+        const float u = tickUfg (ufgInc, loop, held), w = dsNow;
         ufgMean += meanCoef * (u - ufgMean);
-        const float s = clampf (mShift + aShift * u, 0.0f, 1.0f);
-        const float d = clampf (mDepth + aDepth * u, 0.0f, 1.0f);
-        const float h = clampf (mShape + aShape * u, 0.0f, 1.0f);
-        const float mo = aMorph == 0.0f ? mMorph : clampf (mMorph + 8.0f * aMorph * u, kMorphLo, kMorphHi);
+        dsMean += meanCoef * (w - dsMean);
+        const float s = clampf (mShift + aShift * u + dShift * w, 0.0f, 1.0f);
+        const float d = clampf (mDepth + aDepth * u + dDepth * w, 0.0f, 1.0f);
+        const float h = clampf (mShape + aShape * u + dShape * w, 0.0f, 1.0f);
+        const float mo = aMorph == 0.0f && dMorph == 0.0f ? mMorph : clampf (mMorph + 8.0f * aMorph * u + 8.0f * dMorph * w, kMorphLo, kMorphHi);
         const Route v = route (mo, d);
 
         // ---- phases (through zero under FM)
-        const double step = (double) inc * (double) (1.0f + fmDeep * (u - ufgMean));
+        const double step = (double) inc * (double) (1.0f + fmDeep * (u - ufgMean) + fmDeepD * (w - dsMean));
+        if (damp > 0.0f && ufg.began != Ufg::None)
+        {
+            // where both phases are, against where they would be had they started with the UFG (counted to the nearest cycle)
+            const double at = (ufg.ago - 1.0) * step, amount = (double) std::min (1.0f, 4.0f * damp);
+            const double a = ph - at, b = psi - at * (double) stretch;
+            pullPh = -amount * (a - std::floor (a + 0.5));
+            pullPsi = -amount * (b - std::floor (b + 0.5));
+            pullSoft = ufg.began == Ufg::Triggered;
+        }
+        if (pullPh != 0.0 || pullPsi != 0.0)
+        {
+            const double a = pullPh * (double) pullRate, b = pullPsi * (double) pullRate;
+            ph += a; pullPh -= a;
+            psi += b; pullPsi -= b;
+            if (std::fabs (pullPh) + std::fabs (pullPsi) < 1.0e-8) pullPh = pullPsi = 0.0;
+        }
         ph = wrap1 (ph + step);
         psi = wrap1 (psi + (double) stretch * step);
         bias = wrap1 (bias + (double) biasInc);
-        mod.advance ((double) (modBase * osStep) * (double) (1.0f + modFm * (u - ufgMean)));
+        mod.advance (modInc * (double) (1.0f + modFm * (u - ufgMean) + modFmD * (w - dsMean)));
 
         // ---- Mod, phase-modulated by the OSC's output (XPM)
         float cross = 0.0f;
         if (v.xpm > 0.0f)
             cross = v.xpm * kRad * fCross.lp (lastSine, prewarp (std::min (modMean * std::exp2 (v.xCut), 12000.0f) * osStep));
+        crossNow = (double) cross;
         m = mod.wave (cross, fades, 0.0f);
 
         // ---- phase modulation of the OSC, held inside the audible band
         float pm = 0.0f;
         if (v.mpm > 0.0f)
         {
-            const float most = std::max (0.0f, (18000.0f - osc * (1.0f + s * 8.0f)) / std::max (20.0f, modMean) - 1.0f);
+            const float most = std::max (0.0f, (18000.0f - osc * (1.0f + s * 8.0f * stretch)) / std::max (20.0f, modMean) - 1.0f);
             pm = std::min (v.mpm, most) * fMod.lp (m, prewarp (std::min (modMean * std::exp2 (v.mCut), 14000.0f) * osStep));
         }
         else fMod.s = m;
@@ -418,14 +609,14 @@ void Engine::renderSample (float& left, float& right)
         f = f * f * (3.0f - 2.0f * f);
         const float base = (float) ph;
         const float t1 = base + (float) n * (float) psi + kRad * (pm * (n > 0 ? 0.8f * std::sqrt (1.0f + (float) n) : 1.0f) + self);
-        float sS, sC;
+        float sS, sC, t2 = 0.0f, blend = 1.0f;
         if (f <= 0.0f) { sS = sin1 (t1); sC = cos1 (t1); }
         else
         {
-            const float t2 = base + (float) (n + 1) * (float) psi + kRad * (pm * 0.8f * std::sqrt (2.0f + (float) n) + self);
-            const float g = lerp (1.0f, 1.0f / std::sqrt ((1.0f - f) * (1.0f - f) + f * f), 0.7f);
-            sS = g * ((1.0f - f) * sin1 (t1) + f * sin1 (t2));
-            sC = g * ((1.0f - f) * cos1 (t1) + f * cos1 (t2));
+            t2 = base + (float) (n + 1) * (float) psi + kRad * (pm * 0.8f * std::sqrt (2.0f + (float) n) + self);
+            blend = lerp (1.0f, 1.0f / std::sqrt ((1.0f - f) * (1.0f - f) + f * f), 0.7f);
+            sS = blend * ((1.0f - f) * sin1 (t1) + f * sin1 (t2));
+            sC = blend * ((1.0f - f) * cos1 (t1) + f * cos1 (t2));
         }
 
         // ---- Shape: that sine and cosine become the angle of a second pair, at a harmonic that climbs with Shape
@@ -439,7 +630,22 @@ void Engine::renderSample (float& left, float& right)
             const float angle = kRad * (0.6f + 2.2f * std::min (1.0f, 2.0f * h));
             const float wet = 0.85f * smooth01 (4.0f * h);
             const float b1 = base + (float) j * (float) psi + kRad * (pm + self) + (float) bias, b2 = b1 + (float) psi;
-            const float aS = angle * sS, aC = angle * sC;
+            float mS = sS, mC = sC, reach = 1.0f;
+            if (stretch != 1.0f)
+            {
+                // stretched, that angle turns at the spacing's speed, so every harmonic of the fold stays on 1 + Stretch x n
+                const float away = (float) (psi - ph);
+                // (and turns less far where that would leave the audible band)
+                const float room1 = 20000.0f / (osc * (1.0f + kPos)) - 1.0f, room = std::max (0.0f, (room1 + 1.0f) / stretch - 1.0f);
+                if (room1 > 0.0f) reach = std::min (1.0f, std::max (room * (1.0f / 3.0f), room / room1));
+                mS = sin1 (t1 + away); mC = cos1 (t1 + away);
+                if (f > 0.0f)
+                {
+                    mS = blend * ((1.0f - f) * mS + f * sin1 (t2 + away));
+                    mC = blend * ((1.0f - f) * mC + f * cos1 (t2 + away));
+                }
+            }
+            const float aS = angle * reach * mS, aC = angle * reach * mC;
             const float gain = 1.0f / std::sqrt ((1.0f - g) * (1.0f - g) + g * g);
             const float fS = gain * ((1.0f - g) * sin1 (b1 + aS) + g * sin1 (b2 + aS));
             const float fC = gain * ((1.0f - g) * cos1 (b1 + aC) + g * cos1 (b2 + aC));
@@ -448,8 +654,9 @@ void Engine::renderSample (float& left, float& right)
         }
         lastSine = clampf (yS, -1.5f, 1.5f);
 
-        // ---- levels
-        float L = lOsc * yS, R = lOsc * yC;
+        // ---- levels; Damped / Pulsar also hands the OSC's level to the UFG
+        const float open = 1.0f - damp + damp * u;
+        float L = lOsc * yS * open, R = lOsc * yC * open;
         if (lMod > 0.0f) { L += lMod * m; R += lMod * mod.wave (cross, fades, 0.25f); }
         if (lUfg > 0.0f) { L += lUfg * 1.4f * u; R += lUfg * 1.4f * u; }
         if (joinNext) { joinL = rawL - L * amp; joinR = rawR - R * amp; joinNext = false; }
@@ -473,7 +680,7 @@ void Engine::renderSample (float& left, float& right)
     }
     shownOsc.store (osc, std::memory_order_relaxed);
     shownMod.store (modMean, std::memory_order_relaxed);
-    shownMorph.store (clampf (mMorph + 8.0f * aMorph * modulo, kMorphLo, kMorphHi), std::memory_order_relaxed);
+    shownMorph.store (clampf (mMorph + 8.0f * aMorph * modulo + 8.0f * dMorph * dsNow, kMorphLo, kMorphHi), std::memory_order_relaxed);
 }
 
 // ------------------------------------------------------------------------------------------------ the whole thing
@@ -501,8 +708,12 @@ void Engine::process (float* const* out, int numChannels, int numSamples)
 
         const bool sounding = params.drone || gate || amp > 0.0f;
         const bool tail = ! sounding && (std::fabs (dcY[0]) + std::fabs (dcY[1]) > 1.0e-7);
+        live = sounding || tail;
+        // New steps are made from the Mod, so it is worked out for one sample even while nothing sounds.
+        const bool wantsNew = (params.newStep && ! newStepWas) || (params.newAll && ! newAllWas);
+        if (wantsNew && ! live && ! scopeActive.load (std::memory_order_relaxed)) snapControls();
         float l = 0.0f, r = 0.0f;
-        if (sounding || tail || scopeActive.load (std::memory_order_relaxed)) { renderSample (l, r); any = true; }
+        if (live || wantsNew || scopeActive.load (std::memory_order_relaxed)) { renderSample (l, r); any = true; }
         else tickIdle();
 
         // DC removal
@@ -526,6 +737,10 @@ void Engine::process (float* const* out, int numChannels, int numSamples)
         if (numChannels > 1) { out[0][i] = a; out[1][i] = b; }
         else out[0][i] = 0.70710678f * (a + b) > kCeiling ? kCeiling : std::max (-kCeiling, 0.70710678f * (a + b));
     }
+    if (keepSteps && stepsEdited) ds.keepSteps();
+    if (keepWindow && windowMoved) ds.keepWindow();
+    if (numSamples > 0) keepSteps = keepWindow = stepsEdited = windowMoved = false;
+    showPattern();
     running.store (any, std::memory_order_relaxed);
     shownUfg.store (std::exp2 (sUfg.v), std::memory_order_relaxed);
     shownPhase.store (ufg.running ? (float) ufg.phase : -1.0f, std::memory_order_relaxed);

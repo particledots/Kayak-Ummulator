@@ -105,6 +105,18 @@ namespace kayak
             if (locked >= kAll || locked < 0.0) locked -= kAll * std::floor (locked / kAll);
             freeRun = wrap1 (freeRun + inc * (double) freeRatio);
         }
+        // The exact value (-1..1) a little ahead (in cycles of the followed pitch): what a clock of the patterns reads.
+        double sampleAt (double ahead, double pm) const
+        {
+            double y = 0.0;
+            for (const Partial& p : slot)
+            {
+                if (p.amp <= 0.0f) continue;
+                const double at = p.den == 0 ? freeRun + ahead * (double) freeRatio : (locked + ahead) * (double) p.num / (double) p.den;
+                y += (double) p.amp * std::sin (6.283185307179586 * wrap1 (at + (p.num > 1 ? pm * std::sqrt ((double) p.num) : pm)));
+            }
+            return y;
+        }
         // fades[i]: how much of each partial survives near the top of the audible band
         float wave (float pm, const float* fades, float quarter) const
         {

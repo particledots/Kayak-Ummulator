@@ -7,11 +7,11 @@
 #include <kayak/Engine.h>
 #include "Parameters.h"
 
-class KayakAudioProcessor : public juce::AudioProcessor
+class KayakAudioProcessor : public juce::AudioProcessor, private juce::AudioProcessorParameter::Listener
 {
 public:
     KayakAudioProcessor();
-    ~KayakAudioProcessor() override = default;
+    ~KayakAudioProcessor() override;
 
     void prepareToPlay (double sampleRate, int samplesPerBlock) override;
     void releaseResources() override {}
@@ -40,6 +40,7 @@ public:
     juce::AudioProcessorValueTreeState& getValueTreeState() { return apvts; }
     kayak::Params readParams() const;                                 // what the engine is given
     kayak::Engine& getEngine() { return engine; }
+    kayak::Pattern savedPattern() const;                              // the pattern as the project saves it
     void setScopeActive (bool on) { engine.setScopeActive (on); }     // the panel is open: record the scopes
 
     // The panel's zoom (saved with the project). Index into kZooms.
@@ -51,6 +52,27 @@ public:
 
 private:
     void handleMidi (const juce::MidiMessage&);
+    void setPattern (const kayak::Pattern&);                          // any thread; the engine takes it up at its next block
+    void takePattern();                                               // audio thread
+    static juce::String patternToText (const kayak::Pattern&);
+    static kayak::Pattern patternFromText (const juce::String&);
+
+    // New Step, New All, Undo and Length: were they moved by hand (on the panel) or by automation? And no press is missed,
+    // however short.
+    void parameterValueChanged (int index, float value) override;
+    void parameterGestureChanged (int index, bool starting) override;
+    struct Hand
+    {
+        juce::AudioProcessorParameter* param = nullptr;
+        std::atomic<bool> held { false }, touched { false }, pressed { false };
+        bool byHand() { const bool was = touched.exchange (false); return held.load() || was; }
+    };
+    enum { HandNewStep, HandNewAll, HandUndo, HandLength, kNumHands };
+    Hand hands[kNumHands];
+
+    mutable juce::SpinLock patternLock;                               // guards the next three
+    kayak::Pattern savedCopy, incoming;
+    bool hasIncoming = false;
 
     juce::AudioProcessorValueTreeState apvts;
     kayak::Engine engine;

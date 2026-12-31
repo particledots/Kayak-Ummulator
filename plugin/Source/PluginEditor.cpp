@@ -124,11 +124,11 @@ KayakPanel::KayakPanel (KayakAudioProcessor& p) : proc (p)
     caption (ufgType, "TRIGGER TYPE", 250, kAY + 146, centre, 9.0f, 1.0f, soft());
     button (ufgTrigger, 394, kAY + 116, "TRIGGER");
 
-    // ---------------------------------------------------------------- delta-sigma (milestone 2)
+    // ---------------------------------------------------------------- delta-sigma
     knob (dsLength, 500, kAY + 94, false, "LENGTH", [P]
           {
-              static const char* const steps[] = { "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "12", "16", "20", "24", "32" };
-              return juce::String (steps[juce::jlimit (0, 14, P().length)]) + (P().length == 0 ? " step" : " steps");
+              const int n = kayak::kLengths[juce::jlimit (0, kayak::kNumLengths - 1, P().length)];
+              return juce::String (n) + (n == 1 ? " step" : " steps");
           });
     knob (dsSmooth, 566, kAY + 94, false, "SMOOTH", [P] { return percentText (P().smooth); });
     knob (dsChance, 632, kAY + 94, false, "CHANCE", [P] { return percentText (P().chance); });
@@ -269,12 +269,35 @@ KayakPanel::KayakPanel (KayakAudioProcessor& p) : proc (p)
                                g.fillEllipse (kUfgBox.getX() + 6.0f + w * t / (float) cycles - 2.4f, yOf (t) - 2.4f, 4.8f, 4.8f);
                            }
                        }, {} });
-    // the pattern's screen is empty until milestone 2
-    lives.push_back ({ "steps", kStepBox.reduced (1.0f), [] { return juce::String ("later"); },
-                       [] (juce::Graphics& g, const juce::String&)
+    // the pattern: all 32 steps, the part that loops framed, the step that sounds in blue (with the value Chance gave it)
+    lives.push_back ({ "steps", kStepBox.reduced (1.0f),
+                       [this]
                        {
-                           textIn (g, "PATTERNS ARRIVE IN MILESTONE 2", font (9.0f, false, 1.0f), kStepBox.getCentreX(), kStepBox.getCentreY() + 3.0f,
-                                   soft().withMultipliedAlpha (0.6f), J::centred);
+                           const auto v = proc.getEngine().patternView();
+                           juce::String s;
+                           s << v.start << " " << v.count << " " << v.now;
+                           for (int i = 0; i < kayak::Pattern::kSteps; ++i) s << " " << juce::roundToInt (200.0f * (i == v.now ? v.value : v.step[i]));
+                           return s;
+                       },
+                       [] (juce::Graphics& g, const juce::String& s)
+                       {
+                           const auto words = juce::StringArray::fromTokens (s, " ", "");
+                           if (words.size() != 3 + kayak::Pattern::kSteps) return;
+                           const int start = words[0].getIntValue(), count = words[1].getIntValue(), now = words[2].getIntValue();
+                           const float x0 = kStepBox.getX() + 4.0f, pitch = 12.25f, top = kStepBox.getY() + 2.0f, bottom = kStepBox.getBottom() - 2.0f;
+                           const float from = x0 + pitch * (float) start, to = from + pitch * (float) count;
+                           g.setColour (lamp().withAlpha (0.10f));
+                           g.fillRect (from, top, to - from, bottom - top);
+                           for (int i = 0; i < kayak::Pattern::kSteps; ++i)
+                           {
+                               const float h = 4.0f + 38.0f * (float) words[3 + i].getIntValue() / 200.0f;
+                               const bool inside = i >= start && i < start + count;
+                               g.setColour (i == now ? lamp() : text().withAlpha (inside ? 0.8f : 0.25f));
+                               g.fillRect (x0 + 2.5f + pitch * (float) i, bottom - 2.0f - h, 7.0f, h);
+                           }
+                           g.setColour (gold());
+                           g.fillRect (from - 0.45f, top, 0.9f, bottom - top);
+                           g.fillRect (to - 0.45f, top, 0.9f, bottom - top);
                        }, {} });
     // the output level lamps
     lives.push_back ({ "output", { 780.0f, kDY + 24.0f, 90.0f, 16.0f },
@@ -422,18 +445,16 @@ void KayakPanel::updateDimming()
     using namespace KyParams;
     const auto P = proc.readParams();
     auto dim = [this] (const char* id, bool off) { if (auto* c = findControl (id)) setDim (*c, off); };
-    // milestones 2 and 3
-    for (const char* id : { ufgSkewMod, dsLength, dsSmooth, dsChance, dsNewStep, dsNewAll, dsUndo, stretch, qTrig, damped, asymSide }) dim (id, true);
-    // an amount that listens to the delta-sigma patterns has nothing to listen to yet
-    dim (morphAmt, P.morphSrc != kayak::SrcUfg);
-    dim (pitchAmt, P.pitchSrc != kayak::SrcUfg);
-    dim (shiftAmt, P.shiftSrc != kayak::SrcUfg);
-    dim (depthAmt, P.depthSrc != kayak::SrcUfg);
-    dim (shapeAmt, P.shapeSrc != kayak::SrcUfg);
-    // the Mod is not used at FBPM, unless its level is up (Detune also turns the folder, so it stays lit)
-    const bool noMod = P.morph >= 6.9995f && P.morphAmt == 0.0f && P.modLevel <= 0.0f;
-    for (const char* id : { modHarmonic, modOrder, modFollows, modSrc }) dim (id, noMod);
-    dim (modAmt, noMod || P.modSrc != kayak::SrcUfg);
+    dim (asymSide, true);                                                                    // milestone 3
+    dim (stretch, P.shift <= 0.0f && P.shape <= 0.0f && P.shiftAmt == 0.0f && P.shapeAmt == 0.0f);   // nothing to space out
+    dim (qTrig, P.scaleSystem == 0 || P.rootSend == kayak::SendUfg || P.rootSend == kayak::SendNone);  // no scale notes to cross
+    // the Mod is not used at FBPM, unless its level is up or a pattern, which is made from it, moves something
+    // (Detune also turns the folder, so it stays lit)
+    auto fromPattern = [] (float amount, int source) { return amount != 0.0f && source == kayak::SrcDeltaSigma; };
+    const bool pattern = P.skewMod != 0.0f || fromPattern (P.morphAmt, P.morphSrc) || fromPattern (P.pitchAmt, P.pitchSrc)
+                      || fromPattern (P.shiftAmt, P.shiftSrc) || fromPattern (P.depthAmt, P.depthSrc) || fromPattern (P.shapeAmt, P.shapeSrc);
+    const bool noMod = P.morph >= 6.9995f && P.morphAmt == 0.0f && P.modLevel <= 0.0f && ! pattern;
+    for (const char* id : { modHarmonic, modOrder, modFollows, modAmt, modSrc }) dim (id, noMod);
     dim (scale, P.scaleSystem == 0);
 }
 
@@ -532,7 +553,7 @@ void KayakPanel::timerCallback()
         // the ring's lamps show where the sound is, with its modulation while something plays
         const auto P = proc.readParams();
         const float set = P.morph >= kayak::kMorphLo ? juce::jmin (P.morph, kayak::kMorphHi) : (P.morph < 2.0f ? kayak::kMorphHi : kayak::kMorphLo);
-        ring->setPlaying (P.morphAmt != 0.0f && P.morphSrc == kayak::SrcUfg && proc.getEngine().isRunning() ? proc.getEngine().morphNow() : set);
+        ring->setPlaying (P.morphAmt != 0.0f && proc.getEngine().isRunning() ? proc.getEngine().morphNow() : set);
     }
     updateScopes();
     tickAreas.clearQuick();

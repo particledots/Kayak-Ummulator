@@ -124,8 +124,10 @@ Stopping after milestone 2 still leaves a complete instrument.
 ## Later (not built unless asked)
 External sync and tracking, TZPM and UFG TZFM inputs, external clock, more voices, a link to a Rung Divisions plugin.
 
-## Status and notes for milestone 2
-Milestone 1 is finished (0.1.0, tested on both Macs 2026-12-30).
+## Status
+Milestone 1 is finished (0.1.0, tested on both Macs 2026-12-30). Milestone 2 (0.2.0) is built and waits for its test.
+
+## Notes that were made for milestone 2 (all done)
 
 - **0.1.0 projects must sound the same.** With the new controls at their defaults, milestone 2 must give the same sound as
   0.1.0. Keep a frozen copy of the 0.1.0 engine in `engine/tests/ref-0.1.0` and compare against it (Anamnesis does this).

@@ -31,7 +31,7 @@ jobs:
             exit 1
           fi
           echo "::notice::ENGINE-TEST: $(grep -h 'engine tests:' engine-test.log | head -n 1)"
-          grep -hE "^([0-9]+: )?(centre|tuning|scales|mod:|ufg:|aliasing|modulation|first load|no clicks|repeatable|safety|cpu)" engine-test.log | while IFS= read -r line; do echo "::notice::ENGINE: $line"; done
+          grep -hE "^([0-9]+: )?(same as|delta-sigma|pattern|stretch|damped|centre|tuning|scales|mod:|ufg:|aliasing|modulation|first load|no clicks|repeatable|safety|cpu)" engine-test.log | while IFS= read -r line; do echo "::notice::ENGINE: $line"; done
 
   plugin-check:
     name: Plugin-layer check (no host)
