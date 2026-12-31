@@ -100,13 +100,25 @@ kayak::Params KayakAudioProcessor::readParams() const
     return p;
 }
 
-void KayakAudioProcessor::setCurrentProgram (int)
+void KayakAudioProcessor::setCurrentProgram (int index)
 {
-    for (auto* base : getParameters())
-        if (auto* p = dynamic_cast<juce::RangedAudioParameter*> (base))
-            if (p->paramID != KyParams::quality)
-                p->setValueNotifyingHost (p->getDefaultValue());
-    setPattern (kayak::Pattern());
+    index = juce::jlimit (0, getNumPrograms() - 1, index);
+    const auto preset = kayak::presets::get (index);
+    auto set = [this] (const char* id, float value)
+    {
+        if (juce::String (id) == KyParams::quality) return;               // the player's own setting
+        if (auto* p = apvts.getParameter (id)) p->setValueNotifyingHost (p->convertTo0to1 (value));
+    };
+#define KAYAK_SET(id, member) set (KyParams::id, (float) preset.p.member);
+    KAYAK_CONTROLS (KAYAK_SET, KAYAK_SET, KAYAK_SET)
+#undef KAYAK_SET
+    setPattern (preset.pattern);
+    program = index;
+}
+
+const juce::String KayakAudioProcessor::getProgramName (int index)
+{
+    return kayak::presets::get (juce::jlimit (0, getNumPrograms() - 1, index)).name;
 }
 
 void KayakAudioProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
@@ -202,7 +214,7 @@ void KayakAudioProcessor::getStateInformation (juce::MemoryBlock& destData)
     auto state = apvts.copyState();
     state.setProperty ("zoom", zoom.load(), nullptr);
     state.setProperty ("pattern", patternToText (savedPattern()), nullptr);
-    state.setProperty ("preset", 0, nullptr);                          // the Preset menu entry (presets: milestone 3)
+    state.setProperty ("preset", program.load(), nullptr);             // the Preset menu entry chosen last
     if (auto xml = state.createXml())
     {
         xml->setAttribute ("pluginVersion", JucePlugin_VersionString);
@@ -220,6 +232,7 @@ void KayakAudioProcessor::setStateInformation (const void* data, int sizeInBytes
             for (auto& h : hands) h.pressed = false;                   // (a button saved as pressed is not a press)
             setPattern (patternFromText (tree.getProperty ("pattern").toString()));
             if (tree.hasProperty ("zoom")) setZoom ((int) tree["zoom"]);
+            program = juce::jlimit (0, getNumPrograms() - 1, (int) tree.getProperty ("preset", 0));     // (only the name shown)
         }
 }
 

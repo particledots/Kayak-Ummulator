@@ -5,14 +5,14 @@ function generator, 42 scales and a Morph ring. Inspired by the K-ACCUMULATOR Eu
 It is not a copy, does not sound identical, contains none of their code or artwork, and is not affiliated with or
 endorsed by them. The module's manual (firmware 1.1.0) was used to understand what the controls do.
 
-Status: **milestone 2 of 3 finished (version 0.2.0). Tested in Logic on the Intel Mac: works.** Milestone 1 (0.1.0) was
-tested on both Macs. The approved plan is in `docs/PLAN.md`.
+Status: **milestone 3 of 3 (version 0.3.0) is built and waits for its test in Logic.** Milestone 2 (0.2.0) was tested on the
+Intel Mac, milestone 1 (0.1.0) on both. The approved plan is in `docs/PLAN.md`.
 
 ## What works
 
-- **The oscillator**: a sine on the left and its cosine on the right. **Shift** blends up through the harmonics (to the
-  26th), **Depth** is phase modulation, **Shape** folds. Three Morph positions and everything between them:
-  **FBPM** (feeds back into itself), **2OP** (the Mod modulates it), **XPM** (the two modulate each other).
+- **The oscillator**: a sine on the left and its cosine on the right, and three controls, **Shift**, **Depth** and **Shape**,
+  whose work depends on **Morph**, a ring of eight positions and everything between them (table below). With the three at
+  zero every position is the same plain tone.
 - **The Mod**: **Harmonic** against whatever it follows (Root, OSC or UFG), seven **Order** positions, **Detune** (which
   also slowly turns the folds between left and right).
 - **The UFG**: a rise and fall from minutes to audio speed; Skew, four Shapes, Loop or One-shot, four trigger types, and
@@ -29,13 +29,26 @@ tested on both Macs. The approved plan is in `docs/PLAN.md`.
   opens and closes its level. Slow it gives plucks, at audio speed pulsar synthesis.
 - **Root**: the notes played, moved by Root and Fine. The 21 + 21 scales from the manual's tables quantise Freq, the UFG
   and the Mod (Order at its top), counted from the played note. The played notes themselves are never moved.
+- **Presets**: Init and 20 of my own, each with its own pattern, all about as loud as Init. A preset sets everything except
+  Quality. Choosing the one that is already shown brings it back as it was.
 - **Playing**: one voice. Glide, Attack, Release, Velocity, pitch bend (2 semitones), **Drone** (sounds without a note).
 - **Output**: levels for the OSC, the Mod and the UFG, Volume, Quality, and a safety limiter at -1 dBFS that cannot be
   switched off and does nothing below that.
 
-Dimmed on the panel, because they arrive in milestone 3: the other five Morph positions and Asym Side (and there are no
-presets yet). Dimmed while they have nothing to do: Stretch until Shift or Shape is up, Q-Trig until a scale is on, the
-Scale menu while the system is Off, and the Mod section at FBPM until a pattern moves something.
+| Morph | Shift | Depth | Shape |
+|---|---|---|---|
+| **FMNT** | harmonics, up to the 26th | a window that widens one harmonic to a vowel-like band | sigmoid; past half, two-pole feedback: the pitch falls below the note |
+| **FBPM2** | cutoff of the feedback (up = duller) | feedback through two poles: harmonics, then latching an octave or more below | fold |
+| **2OP2** | sigmoid (square-like); past half, feedback: a narrow pulse | the Mod modulates the oscillator | fold |
+| **XPM2** | damping of Depth (up = duller) | the Mod modulates the oscillator, more than elsewhere | the oscillator modulates the Mod back |
+| **Asym** | harmonics, scaled back | the Mod adds harmonics on one side only (**Asym Side**: above or below) | fold, scaled back |
+| **XPM** | harmonics | the two modulate each other | fold |
+| **2OP** | harmonics | the Mod modulates the oscillator | fold |
+| **FBPM** | harmonics | the oscillator modulates itself | fold |
+
+Dimmed while they have nothing to do: Stretch until harmonics or a fold are up, Asym Side away from Asym, Q-Trig until a
+scale is on, the Scale menu while the system is Off, and the Mod section from FBPM over FMNT to FBPM2 until a pattern moves
+something.
 
 ## My version's choices
 
@@ -44,6 +57,17 @@ The manual gives no numbers for these; they were chosen by measurement and appro
 - FBPM: up to 1.12 radians of feedback through a one-pole filter that opens from 1 to 32 times the note.
 - 2OP: up to 6.8 radians, filter 1 to 32 times the Mod. XPM: 4.8 radians one way and 3.4 back.
 - Shape is fully blended in by 25% and then climbs to about the 12th harmonic.
+- FMNT: the window is exp (k (cos - 1)) of the fundamental, k up to 40. A narrow window is made louder in part, and the sine
+  side is brought up to the cosine side (otherwise it nearly vanishes at low Shift). Its feedback: up to 24 radians through
+  two poles, an octave below the harmonic that Shift is on.
+- FBPM2: up to 40 radians before two poles that close from 32 to 0.35 times the note.
+- 2OP2: the sigmoid is a tanh driven up to 8 times, less hard for high notes where it would alias. The feedback past half:
+  up to 3 radians through one pole at the note's pitch, which is what makes the pulse narrow.
+- XPM2: up to 9 radians one way through a filter from 32 to half the Mod, 5 radians back.
+- The loops of FBPM2, FMNT and XPM2 are held so that they cannot whistle above about 12 kHz.
+- Asym: index up to 6. The panel's Depth runs from 0 up and Asym Side chooses the side; modulation that pushes Depth below
+  zero changes sides. Shift is scaled to 35%, Shape to 40%.
+- Morph takes the short way round the ring when it is moved.
 - Modulation depth is held back near the top of the audible band.
 - Every Amount has a dead zone in the middle and is finer near it. Full Pitch and Mod Amount is five octaves.
 - Free-running sections are tuned to MIDI note 48 (130.8 Hz). Drone sounds there until a note is played.
@@ -81,11 +105,12 @@ drone and the window closed, almost nothing runs.
 
 Every push runs the **Build Kayak Ummulator** workflow. Nothing is compiled on a Mac at home.
 
-1. **Engine self-test** (Linux): the same samples as 0.1.0 while the later controls are at their defaults (against a frozen
-   copy in `engine/tests/ref-0.1.0`), figs 5.2 and 9.3 to 9.6 of the manual number for number, sync locking, tuning, all 42 scales against a second copy of the manual's tables, every Order
-   position, the UFG, the three positions, aliasing, clicks, repeatability, extremes and the limiter, CPU limits.
+1. **Engine self-test** (Linux): the same samples as 0.2.0 with Morph from XPM to FBPM, and as 0.1.0 while the later controls
+   are at their defaults (against frozen copies in `engine/tests`), what each control does at the five other positions, the
+   ring's join, the presets' loudness, figs 5.2 and 9.3 to 9.6 of the manual number for number, sync locking, tuning, all 42 scales against a second copy of the manual's tables, every Order
+   position, the UFG, the positions, aliasing, clicks, repeatability, extremes and the limiter, CPU limits.
 2. **Plugin-layer check** (`KayakCheck`, Linux, no host): the control list against `check/golden/layout-0.1.0.txt`, saved
-   projects of every version, the pattern and its buttons, MIDI, repeat bounces, the panel at every zoom, text fit and overlaps, drawing cost, heavy automation. The
+   projects of every version, the presets, the pattern and its buttons, MIDI, repeat bounces, the panel at every zoom, text fit and overlaps, drawing cost, heavy automation. The
    run uploads **panel-pictures**.
 3. **macOS build**: AU and VST3, universal, macOS 11 or newer, ad-hoc signed; Apple's **auval** and **pluginval** are
    hard gates. Then the package with the shared installer (checked byte-identical) and INSTALL.txt.
@@ -114,6 +139,7 @@ Every push runs the **Build Kayak Ummulator** workflow. Nothing is compiled on a
 - Fixed identifiers (never to be changed): name Kayak Ummulator, bundle id `com.particledots.kayakummulator`,
   manufacturer code `Pdot`, plugin code `Kyak`, AU type instrument (`aumu`).
 - The 56 controls are fixed from 0.1.0; new ones can only be added at the end.
+- The presets are in `engine/include/kayak/Presets.h`. New ones only at the end of the list: projects save the number.
 - Double-click a knob to return it to its default (the Morph knob: to the nearest position); hold Shift for finer moves.
 
 ## Test results

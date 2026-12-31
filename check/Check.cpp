@@ -4,7 +4,7 @@
 //      menu lists). From 0.1.0 on nothing may be renamed, reordered, re-ranged or removed; new controls only at the end.
 //   2. Saved projects: this version's state comes back exactly (with the zoom and the pattern), and a project saved by every earlier
 //      version (golden/state-<version>.xml, written once by that version) loads with every control as it was saved.
-//   3. Init, Quality, MIDI, playback start (the same bounce every time), block sizes. The pattern: edits by hand are
+//   3. Init and the 20 presets (every control but Quality, and the pattern; saved with the project), Quality, MIDI, playback start (the same bounce every time), block sizes. The pattern: edits by hand are
 //      saved, edits by automation are not, no press of a button is missed.
 //   4. The panel: every zoom; the title between its ornaments (measured in the drawn pixels); every text fits, none
 //      touches another or a control; no controls overlap; the right things are dimmed; the ring, the lamps, the menus
@@ -35,7 +35,8 @@ static int checks = 0, failures = 0;
     } while (0)
 
 static constexpr int kShippedControls = 56;                   // 0.1.0
-static const char* const kVersions[] = { "0.1.0", "0.2.0" };  // every version whose saved state is stored in golden/
+static constexpr int kGoldenPreset = 14;                      // chosen (and then changed) in the stored states from 0.3.0 on
+static const char* const kVersions[] = { "0.1.0", "0.2.0", "0.3.0" };  // every version whose saved state is stored in golden/
 
 using Param = juce::RangedAudioParameter;
 static std::vector<Param*> allParams (KayakAudioProcessor& proc)
@@ -125,6 +126,7 @@ static void writeGolden (const juce::File& goldenDir)
     const auto f = goldenDir.getChildFile (juce::String ("state-") + JucePlugin_VersionString + ".xml");
     if (f.existsAsFile()) { std::printf ("%s exists: not replaced\n", f.getFullPathName().toRawUTF8()); return; }
     KayakAudioProcessor proc;
+    proc.setCurrentProgram (kGoldenPreset);
     makePattern (proc);
     randomise (proc, 2026u);
     proc.setZoom (3);
@@ -185,6 +187,7 @@ static void testSavedProjects (const juce::File& goldenDir)
             if (p == nullptr || std::fabs (realValue (p) - (float) e->getDoubleAttribute ("value")) > 1.0e-3f) ++wrong;
         }
         CHECK (checked >= kShippedControls && wrong == 0 && loaded.getZoom() == 3, "project saved by %s: %d controls, %d wrong", version, checked, wrong);
+        CHECK (loaded.getCurrentProgram() == (juce::String (version) < "0.3.0" ? 0 : kGoldenPreset), "%s: the Preset menu shows entry %d", version, loaded.getCurrentProgram());
         const auto got = loaded.savedPattern();
         if (juce::String (version) == "0.1.0") CHECK (got == kayak::Pattern(), "a project of 0.1.0 gets the first pattern");
         else
@@ -261,6 +264,64 @@ static bool safe (const std::vector<float>& v)
     for (float x : v) if (! std::isfinite (x) || std::fabs (x) > kayak::Engine::kCeiling + 1.0e-6f) return false;
     return true;
 }
+// The Preset menu: every entry sets exactly what the engine's list says, and the pattern, and leaves Quality alone.
+static void testPresets()
+{
+    using namespace kayak::presets;
+    KayakAudioProcessor fresh;
+    CHECK (fresh.getNumPrograms() == kNumPresets && kNumPresets == 21 && fresh.getCurrentProgram() == 0 && fresh.getProgramName (0) == "Init", "Init and 20 presets, Init first");
+    int wrong = 0;
+    for (int i = 0; i < kNumPresets; ++i)
+    {
+        Runner r;
+        auto& proc = r.proc;
+        randomise (proc, 300u + (unsigned) i);
+        for (const char* id : { "dsNewStep", "dsNewAll", "dsUndo", "ufgTrigger" }) set (proc, id, 0.0f);
+        set (proc, "quality", 2.0f);
+        r.run (3);
+        proc.setCurrentProgram (i);
+        const auto want = get (i);
+        auto check = [&] (KayakAudioProcessor& p, const char* when)
+        {
+            int off = 0, k = 0;
+            const auto have = p.readParams();
+#define KAYAK_SAME(id, member) ++k; if (juce::String (#id) != "quality" && std::fabs ((float) have.member - (float) want.p.member) > 2.0e-5f * (1.0f + std::fabs ((float) want.p.member))) { ++off; std::printf ("  %s %s: %s is %f\n", want.name, when, #id, (double) have.member); }
+            KAYAK_CONTROLS (KAYAK_SAME, KAYAK_SAME, KAYAK_SAME)
+#undef KAYAK_SAME
+            if (k != kShippedControls || off != 0 || have.quality != 2 || p.savedPattern() != want.pattern || p.getCurrentProgram() != i || p.getProgramName (i) != want.name) ++wrong;
+        };
+        check (proc, "chosen");
+        r.run (60);
+        check (proc, "running");
+        const auto view = proc.getEngine().patternView();
+        for (int s = 0; s < 32; ++s) if (view.step[s] != (float) want.pattern.step[s] / 65536.0f) { ++wrong; break; }
+        // saved and opened again
+        juce::MemoryBlock block;
+        proc.getStateInformation (block);
+        KayakAudioProcessor back;
+        back.setStateInformation (block.getData(), (int) block.getSize());
+        check (back, "opened again");
+        // it plays, at every one the same bounce twice
+        auto bounce = [&] { r.head.playing = true; r.out.clear(); r.noteOn (48); r.run (150); r.noteOff (48); r.run (40); auto v = r.out; r.head.playing = false; r.run (3500); return v; };
+        r.run (3500);                                                    // (what the random settings played has died away)
+        const auto one = bounce(), two = bounce();
+        CHECK (rmsOf (one, 0, 48000) > 0.01 && safe (one), "%s plays", want.name);
+        CHECK (worstDifference (one, two) < 1.0e-4, "%s: the second bounce differs by %.6f", want.name, worstDifference (one, two));
+    }
+    CHECK (wrong == 0, "%d presets are not what the list says", wrong);
+    // an edit after choosing a preset is kept with it
+    {
+        KayakAudioProcessor a, b;
+        a.setCurrentProgram (5);
+        set (a, "shift", 0.77f);
+        juce::MemoryBlock block;
+        a.getStateInformation (block);
+        b.setStateInformation (block.getData(), (int) block.getSize());
+        CHECK (b.getCurrentProgram() == 5 && std::fabs (b.readParams().shift - 0.77f) < 1.0e-5f, "an edited preset comes back edited");
+    }
+    std::printf ("presets: Init and 20, each sets 55 controls and its pattern, leaves Quality alone, is saved with the project and bounces the same\n");
+}
+
 static void setBusy (KayakAudioProcessor& p)
 {
     for (auto [id, v] : std::initializer_list<std::pair<const char*, float>> { { "morph", 5.4f }, { "depth", 0.6f }, { "shift", 0.2f }, { "shape", 0.3f },
@@ -554,8 +615,41 @@ static void testPanel()
     CHECK (proc.readParams().morph == 6.0f && lit ("modHarmonic") && lit ("pitchAmt"), "clicking 2OP goes there and wakes the Mod");
     ring->choose (5);
     CHECK (proc.readParams().morph == 5.0f, "clicking XPM");
-    ring->choose (1);
-    CHECK (proc.readParams().morph == 5.0f, "a position that comes later cannot be chosen");
+    CHECK (! lit ("asymSide"), "Asym Side is dimmed at XPM");
+    ring->choose (4); panel.tickNow();
+    CHECK (proc.readParams().morph == 4.0f && lit ("asymSide") && lit ("modHarmonic"), "Asym wakes Asym Side");
+    for (int i : { 1, 2, 3 }) { ring->choose (i); CHECK (proc.readParams().morph == (float) i, "clicking position %d", i); }
+    ring->choose (0);
+    CHECK (proc.readParams().morph == 0.0f, "FMNT from the right-hand side");
+    panel.tickNow();
+    CHECK (! lit ("modHarmonic") && ! lit ("asymSide"), "FMNT does not use the Mod");
+    ring->choose (7); ring->choose (0);
+    CHECK (proc.readParams().morph == 8.0f, "FMNT from the left-hand side");
+    ring->turnTo (8.3f);
+    CHECK (std::fabs (proc.readParams().morph - 0.3f) < 1.0e-4f, "turning on past the top (%.3f)", proc.readParams().morph);
+    ring->turnTo (-0.3f);
+    CHECK (std::fabs (proc.readParams().morph - 7.7f) < 1.0e-4f, "... and back (%.3f)", proc.readParams().morph);
+    // Stretch is lit where Shift or Shape has harmonics to space out
+    set (proc, "shift", 0.3f);
+    for (int i : { 0, 1, 2, 3, 4, 5, 6, 7 }) { ring->choose (i); panel.tickNow(); CHECK (lit ("stretch") == (i == 0 || i >= 4), "Shift up at position %d: Stretch %s", i, lit ("stretch") ? "lit" : "dim"); }
+    set (proc, "shift", 0.0f); set (proc, "shape", 0.3f);
+    for (int i : { 0, 1, 2, 3, 4, 5, 6, 7 }) { ring->choose (i); panel.tickNow(); CHECK (lit ("stretch") == (i != 0 && i != 3), "Shape up at position %d: Stretch %s", i, lit ("stretch") ? "lit" : "dim"); }
+    set (proc, "shape", 0.0f); ring->choose (5);
+    // The Preset menu
+    {
+        auto& pm = panel.getPresetMenu();
+        CHECK (pm.isEnabled() && pm.getNumItems() == 21 && pm.getItemText (0) == "Init" && pm.getText() == "Init", "Preset menu: %d entries, shows %s", pm.getNumItems(), pm.getText().toRawUTF8());
+        pm.onChosen (10);
+        CHECK (proc.getCurrentProgram() == 10 && pm.getText() == proc.getProgramName (10), "choosing in the menu (%s)", pm.getText().toRawUTF8());
+        set (proc, "shift", 0.9f);
+        pm.onChosen (10);
+        CHECK (proc.readParams().shift == 0.0f, "choosing the same preset again brings it back");
+        proc.setCurrentProgram (12); panel.tickNow();
+        CHECK (pm.getText() == proc.getProgramName (12), "the menu follows a preset chosen in Logic");
+        for (int i = 0; i < proc.getNumPrograms(); ++i) { proc.setCurrentProgram (i); run.run (2); panel.tickNow(); checkTexts (panel, proc.getProgramName (i).toRawUTF8()); }
+        proc.setCurrentProgram (0); run.run (2); panel.tickNow();
+        set (proc, "morph", 5.0f);
+    }
     // Root Send
     auto* send = dynamic_cast<KySend*> (panel.findControl ("rootSend"));
     auto sent = [&] { return proc.readParams().rootSend; };
@@ -674,6 +768,7 @@ static void testAutomation()
             if (b % 7 == 0) r.noteOn (std::uniform_int_distribution<int> (0, 127) (g), 100);
             if (b % 11 == 0) r.noteOff (std::uniform_int_distribution<int> (0, 127) (g), 200);
             if (b % 50 == 0) r.head.playing = ! r.head.playing;
+            if (b % 37 == 0) r.proc.setCurrentProgram ((b / 37) % r.proc.getNumPrograms());
             r.run (1);
         }
         CHECK (safe (r.out) && safe (r.right), "automation at %.0f Hz: finite and below -1 dBFS", rate);
@@ -721,6 +816,22 @@ static void writeSnapshots (const juce::File& dir)
     shoot ("panel-pattern-200.png", 4, { { "pitchAmt", 0.45f }, { "scaleSystem", 1.0f }, { "scale", 7.0f }, { "dsLength", 11.0f }, { "dsSmooth", 0.2f }, { "dsChance", 0.25f },
            { "damped", 1.0f }, { "stretch", 2.0f }, { "shift", 0.2f }, { "shapeAmt", 0.4f }, { "shapeSrc", 1.0f }, { "qTrig", 1.0f }, { "ufgSkew", 0.15f }, { "ufgTime", -5.0f },
            { "drone", 1.0f } }, 45);
+    shoot ("panel-asym-200.png", 4, { { "morph", 4.0f }, { "asymSide", 1.0f }, { "depth", 0.6f }, { "modHarmonic", 0.0f }, { "shapeAmt", 0.3f } }, 45);
+    shoot ("panel-fbpm2-200.png", 4, { { "morph", 1.0f }, { "shift", 0.8f }, { "depth", 0.62f } }, 45);
+    for (const int i : { 1, 4, 11, 19 })
+    {
+        Runner r;
+        r.proc.setCurrentProgram (i);
+        r.proc.setZoom (1);
+        std::unique_ptr<juce::AudioProcessorEditor> editor (r.proc.createEditor());
+        r.noteOn (48);
+        for (int b = 0; b < 20; ++b) { r.run (6); dynamic_cast<KayakAudioProcessorEditor*> (editor.get())->getPanel().tickNow(); }
+        juce::PNGImageFormat png;
+        juce::FileOutputStream out (dir.getChildFile ("panel-preset-" + r.proc.getProgramName (i).toLowerCase().replaceCharacter (' ', '-') + "-100.png"));
+        out.setPosition (0);
+        out.truncate();
+        png.writeImageToStream (editor->createComponentSnapshot (editor->getLocalBounds(), true, 1.0f), out);
+    }
     shoot ("panel-2op-75.png", 0, { { "morph", 6.0f }, { "depth", 0.5f }, { "modHarmonic", 0.27f } }, 50);
     std::printf ("wrote pictures to %s\n", dir.getFullPathName().toRawUTF8());
 }
@@ -735,6 +846,7 @@ int main (int argc, char* argv[])
     testControlList (golden);
     testSavedProjects (golden);
     testSound();
+    testPresets();
     testPanel();
     testDrawingCost();
     testAutomation();

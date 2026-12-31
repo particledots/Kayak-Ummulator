@@ -6,7 +6,7 @@
 //   - 30 times a second only the live parts are redrawn: the scopes, the lamps, and any text that has changed.
 //     Nothing is drawn while the window is closed.
 //
-// A control that does nothing at the moment, or that arrives in a later milestone, is dimmed.
+// A control that does nothing at the moment is dimmed.
 
 #pragma once
 
@@ -26,7 +26,7 @@ public:
 
     std::function<void (int)> onZoomChosen;
     juce::ComboBox& getZoomMenu() { return zoomMenu; }
-    juce::ComboBox& getPresetMenu() { return presetMenu; }
+    KyPresetMenu& getPresetMenu() { return presetMenu; }
 
     // For the check program.
     juce::Component& getBackdrop() { return backdrop; }
@@ -78,7 +78,8 @@ private:
     std::vector<std::pair<juce::String, juce::Component*>> byId;
     std::vector<Live> lives;
     juce::Array<juce::Rectangle<int>> tickAreas;
-    juce::ComboBox presetMenu, zoomMenu;
+    KyPresetMenu presetMenu;
+    juce::ComboBox zoomMenu;
     KyMenu* qualityMenu = nullptr;
     KyMenu* scaleMenu = nullptr;
     KyMorphRing* ring = nullptr;

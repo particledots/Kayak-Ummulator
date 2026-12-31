@@ -7,6 +7,10 @@ namespace
     constexpr float kPi = 3.14159265f, kRad = 0.159154943f;               // kRad: radians to cycles
     constexpr float kMiddle = 48.0f;                                      // the note free-running sections are tuned to
     constexpr float kOutGain = 0.5f;                                      // headroom, before Volume
+    constexpr float kSpike = 3.0f, kSpikeCut = 0.0f;                     // 2OP2's self-feedback: radians, octaves above the note
+    constexpr float kDrop = 24.0f, kDropCut = -1.0f;                      // FMNT's two-pole feedback
+
+    constexpr float kDriveRoom = 0.1f;                                    // see the sigmoid
 
     inline float noteHz (float note) { return 440.0f * std::exp2 ((note - 69.0f) * (1.0f / 12.0f)); }
     // tan (pi x) for a filter setting (x = cutoff / rate, up to 0.44), accurate to 0.2%
@@ -39,6 +43,25 @@ float stretchOf (float knob)
 {
     const float half = 2.0f * clampf (knob, 1.0f, 6.0f), n = std::floor (half + 0.5f), d = 2.0f * (half - n);
     return 0.5f * (n + (d < 0.0f ? -0.5f : 0.5f) * std::pow (std::fabs (d), 2.2f));
+}
+
+float onRing (float m)
+{
+    if (m >= 0.0f && m < 8.0f) return m;
+    m -= 8.0f * std::floor (m * 0.125f);
+    return m >= 8.0f ? 0.0f : m;
+}
+
+Uses usesAt (float morph, bool moving)
+{
+    if (moving) return { true, true, true, true };
+    const float m = onRing (morph), hair = 0.0005f;
+    // is any of the positions first..last heard here? (the ring's neighbours blend)
+    auto near = [m, hair] (float first, float last) { return m > first - 1.0f + hair && m < last + 1.0f - hair; };
+    return { near (TWOOP2, TWOOP),                                       // 2OP2, XPM2, Asym, XPM, 2OP
+             near (ASYM, FBPM + 1) || m < 1.0f - hair,                   // Asym, XPM, 2OP, FBPM, FMNT
+             near (FBPM2, TWOOP2) || near (ASYM, FBPM),                  // all but XPM2 and FMNT
+             near (ASYM, ASYM) };
 }
 
 void orderBlend (float order, int& first, float& second)
@@ -130,8 +153,9 @@ void Engine::restartSound()
     dsMean = 0.5f;
     crossNow = 0.0;
     mod.reset();
-    fFb = fMod = fCross = {};
-    lastSine = 0.0f;
+    fFb = fMod = fCross = fTwoA = fTwoB = fModC = {};
+    cosineOn = false;
+    lastSine = lastOut = 0.0f;
     ufgMean = 0.4f;
     modulo = ufg.value;
 }
@@ -300,28 +324,100 @@ void Engine::allNotesOff()
 
 // ------------------------------------------------------------------------------------------------ controls
 
-Engine::Route Engine::route (float morph, float d)
+// What Shift (s), Depth (d) and Shape (h) do at each position: table 6.1 and figs 6.2 to 6.9 of the manual. The numbers are
+// my version's. 'signedDepth' is Depth between -1 and +1 (only Asym has a use for the sign).
+Engine::Route Engine::node (int position, float s, float d, float h, float signedDepth)
 {
-    // The three positions of this version. My version's numbers; the roles are the manual's (table 6.1).
-    const Route fbpm { 1.12f * d, 5.0f * d, 0.0f, 0.0f, 0.0f, 0.0f };
-    const Route twoop { 0.0f, 0.0f, 6.0f * d * d + 0.8f * d, 5.0f * d, 0.0f, 0.0f };
-    const Route xpm { 0.0f, 0.0f, 4.0f * d * d + 0.8f * d, 5.0f * d, 3.0f * d * d + 0.4f * d, 5.0f * d - 1.0f };
-    auto mix = [] (const Route& a, const Route& b, float t)
+    Route r {};
+    switch (position)
     {
-        return Route { lerp (a.fb, b.fb, t), lerp (a.fbCut, b.fbCut, t), lerp (a.mpm, b.mpm, t),
-                       lerp (a.mCut, b.mCut, t), lerp (a.xpm, b.xpm, t), lerp (a.xCut, b.xCut, t) };
+        case FBPM:                                                       // the left-hand path
+            r.harm = s; r.fold = h;
+            r.fb = 1.12f * d; r.fbCut = 5.0f * d;
+            break;
+        case TWOOP:
+            r.harm = s; r.fold = h;
+            r.mpm = 6.0f * d * d + 0.8f * d; r.mCut = 5.0f * d;
+            break;
+        case XPM:
+            r.harm = s; r.fold = h;
+            r.mpm = 4.0f * d * d + 0.8f * d; r.mCut = 5.0f * d;
+            r.xpm = 3.0f * d * d + 0.4f * d; r.xCut = 5.0f * d - 1.0f;
+            break;
+        case ASYM:                                                       // Shift and Shape scaled back
+            r.harm = 0.35f * s; r.fold = 0.4f * h;
+            r.asym = signedDepth * (1.0f + 5.0f * std::fabs (signedDepth)); r.mCut = 5.0f * std::fabs (signedDepth);
+            break;
+        case XPM2:                                                       // Depth: gain, Shift: damping, Shape: the way back
+            r.mpm = 9.0f * d * d; r.mCut = 5.0f - 6.0f * s;
+            r.xpm = 5.0f * h * h; r.xCut = 5.0f * h - 1.0f;
+            r.held = 1.0f;
+            break;
+        case TWOOP2:                                                     // Shift: sigmoid, then self-feedback
+            r.fold = h;
+            r.mpm = 6.0f * d * d + 0.8f * d; r.mCut = 5.0f * d;
+            r.sig = std::min (1.0f, 2.0f * s);
+            r.fb = std::max (0.0f, 2.0f * s - 1.0f) * kSpike; r.fbCut = kSpikeCut;
+            break;
+        case FBPM2:                                                      // Depth: gain before two poles, Shift: their cutoff
+            r.fold = h;
+            r.fb2 = 40.0f * d * d; r.fb2Cut = 5.0f - 6.5f * s;
+            break;
+        default:                                                         // FMNT. Depth: window, Shape: sigmoid, then feedback
+            r.harm = s;
+            r.form = d * (2.0f + 38.0f * d);
+            r.sig = std::min (1.0f, 2.0f * h);
+            r.fb2 = std::max (0.0f, 2.0f * h - 1.0f) * kDrop; r.fb2Cut = kDropCut;
+            r.track = 1.0f;
+            break;
+    }
+    return r;
+}
+
+Engine::Route Engine::route (float morph, float s, float d, float h, float signedDepth)
+{
+    // From XPM to FBPM exactly the arithmetic of 0.2.0 (the engine test compares every sample).
+    // (Rounding can put a Morph that is on its way to one of these ends a hair outside: that still is the end.)
+    if (morph < (float) XPM && morph > (float) XPM - 1.0e-4f) morph = (float) XPM;
+    if (morph > (float) FBPM && morph < (float) FBPM + 1.0e-4f) morph = (float) FBPM;
+    if (morph >= (float) XPM && morph <= (float) FBPM)
+    {
+        const bool upper = morph >= (float) TWOOP;
+        const Route a = node (upper ? TWOOP : XPM, s, d, h, signedDepth), b = node (upper ? FBPM : TWOOP, s, d, h, signedDepth);
+        const float t = morph - (float) (upper ? TWOOP : XPM);
+        Route r {};
+        r.fb = lerp (a.fb, b.fb, t);    r.fbCut = lerp (a.fbCut, b.fbCut, t);
+        r.mpm = lerp (a.mpm, b.mpm, t); r.mCut = lerp (a.mCut, b.mCut, t);
+        r.xpm = lerp (a.xpm, b.xpm, t); r.xCut = lerp (a.xCut, b.xCut, t);
+        r.harm = s;
+        r.fold = h;
+        return r;
+    }
+    const int first = std::min (7, (int) morph);
+    const float t = morph - (float) first;
+    const Route a = node (first, s, d, h, signedDepth);
+    if (t <= 0.0f) return a;
+    const Route b = node ((first + 1) & 7, s, d, h, signedDepth);
+    // each filter goes by how much of its path comes from either side: one that only one of the two uses stays where that has it
+    auto cut = [t] (float gainA, float cutA, float gainB, float cutB)
+    {
+        const float x = (1.0f - t) * gainA, y = t * gainB;
+        return x + y > 0.0f ? (x * cutA + y * cutB) / (x + y) : cutB;
     };
-    return morph >= (float) TWOOP ? mix (twoop, fbpm, morph - (float) TWOOP) : mix (xpm, twoop, morph - (float) XPM);
+    Route r {};
+    r.fb = lerp (a.fb, b.fb, t);       r.fbCut = cut (a.fb, a.fbCut, b.fb, b.fbCut);
+    r.fb2 = lerp (a.fb2, b.fb2, t);    r.fb2Cut = cut (a.fb2, a.fb2Cut, b.fb2, b.fb2Cut);
+    r.mpm = lerp (a.mpm, b.mpm, t);    r.mCut = cut (a.mpm + std::fabs (a.asym), a.mCut, b.mpm + std::fabs (b.asym), b.mCut);
+    r.xpm = lerp (a.xpm, b.xpm, t);    r.xCut = cut (a.xpm, a.xCut, b.xpm, b.xCut);
+    r.harm = lerp (a.harm, b.harm, t); r.fold = lerp (a.fold, b.fold, t);
+    r.form = lerp (a.form, b.form, t); r.asym = lerp (a.asym, b.asym, t);
+    r.sig = lerp (a.sig, b.sig, t);
+    r.track = lerp (a.track, b.track, t); r.held = lerp (a.held, b.held, t);
+    return r;
 }
 
 namespace
 {
-    // The nearest part of the ring that works in this version (positions beyond it play as its nearest end).
-    float usableMorph (float m)
-    {
-        if (m >= kMorphLo) return std::min (m, kMorphHi);
-        return m < 2.0f ? kMorphHi : kMorphLo;
-    }
     float ufgAmount (float amount, int source) { return source == SrcUfg ? amountCurve (amount) : 0.0f; }
     float dsAmount (float amount, int source)  { return source == SrcDeltaSigma ? amountCurve (amount) : 0.0f; }
     float rootSteps (float st, int steps)
@@ -335,7 +431,8 @@ namespace
 void Engine::snapControls()
 {
     const Params& p = params;
-    sMorph.v = usableMorph (p.morph);
+    sMorph.v = onRing (p.morph);
+    sSide.v = p.asymSide == 0 ? -1.0f : 1.0f;
     sShift.v = p.shift; sDepth.v = p.depth; sShape.v = p.shape;
     sMorphA.v = ufgAmount (p.morphAmt, p.morphSrc); sShiftA.v = ufgAmount (p.shiftAmt, p.shiftSrc);
     sDepthA.v = ufgAmount (p.depthAmt, p.depthSrc); sShapeA.v = ufgAmount (p.shapeAmt, p.shapeSrc);
@@ -511,7 +608,10 @@ void Engine::renderSample (float& left, float& right)
     const float dMorph = sMorphD.next (dsAmount (p.morphAmt, p.morphSrc), cCtl), dShift = sShiftD.next (dsAmount (p.shiftAmt, p.shiftSrc), cCtl);
     const float dDepth = sDepthD.next (dsAmount (p.depthAmt, p.depthSrc), cCtl), dShape = sShapeD.next (dsAmount (p.shapeAmt, p.shapeSrc), cCtl);
     const float damp = sDamp.next (p.damped, cCtl);
-    const float mMorph = sMorph.next (usableMorph (p.morph), cCtl), aMorph = sMorphA.next (ufgAmount (p.morphAmt, p.morphSrc), cCtl);
+    const float morphTo = onRing (p.morph);
+    if (std::fabs (morphTo - sMorph.v) > 4.0f) sMorph.v += morphTo > sMorph.v ? 8.0f : -8.0f;       // the short way round the ring
+    const float side = sSide.next (p.asymSide == 0 ? -1.0f : 1.0f, cCtl);
+    const float mMorph = sMorph.next (morphTo, cCtl), aMorph = sMorphA.next (ufgAmount (p.morphAmt, p.morphSrc), cCtl);
     const float mShift = sShift.next (p.shift, cCtl), aShift = sShiftA.next (ufgAmount (p.shiftAmt, p.shiftSrc), cCtl);
     const float mDepth = sDepth.next (p.depth, cCtl), aDepth = sDepthA.next (ufgAmount (p.depthAmt, p.depthSrc), cCtl);
     const float mShape = sShape.next (p.shape, cCtl), aShape = sShapeA.next (ufgAmount (p.shapeAmt, p.shapeSrc), cCtl);
@@ -557,8 +657,8 @@ void Engine::renderSample (float& left, float& right)
         const float s = clampf (mShift + aShift * u + dShift * w, 0.0f, 1.0f);
         const float d = clampf (mDepth + aDepth * u + dDepth * w, 0.0f, 1.0f);
         const float h = clampf (mShape + aShape * u + dShape * w, 0.0f, 1.0f);
-        const float mo = aMorph == 0.0f && dMorph == 0.0f ? mMorph : clampf (mMorph + 8.0f * aMorph * u + 8.0f * dMorph * w, kMorphLo, kMorphHi);
-        const Route v = route (mo, d);
+        const float mo = onRing (aMorph == 0.0f && dMorph == 0.0f ? mMorph : mMorph + 8.0f * aMorph * u + 8.0f * dMorph * w);
+        const Route v = route (mo, s, d, h, side * clampf (mDepth + aDepth * u + dDepth * w, -1.0f, 1.0f));
 
         // ---- phases (through zero under FM)
         const double step = (double) inc * (double) (1.0f + fmDeep * (u - ufgMean) + fmDeepD * (w - dsMean));
@@ -584,26 +684,58 @@ void Engine::renderSample (float& left, float& right)
         mod.advance (modInc * (double) (1.0f + modFm * (u - ufgMean) + modFmD * (w - dsMean)));
 
         // ---- Mod, phase-modulated by the OSC's output (XPM)
-        float cross = 0.0f;
+        float cross = 0.0f, back = v.xpm;
+        if (v.held > 0.0f && back > 0.0f)
+        {
+            // the two paths make one loop: it, too, is held below about 12 kHz
+            const float round = v.mpm * back * std::min (modMean * std::exp2 (v.mCut), 14000.0f) * std::min (modMean * std::exp2 (v.xCut), 12000.0f);
+            back /= 1.0f + v.held * round * (1.0f / 1.44e8f);
+        }
         if (v.xpm > 0.0f)
-            cross = v.xpm * kRad * fCross.lp (lastSine, prewarp (std::min (modMean * std::exp2 (v.xCut), 12000.0f) * osStep));
+            cross = back * kRad * fCross.lp (lastOut, prewarp (std::min (modMean * std::exp2 (v.xCut), 12000.0f) * osStep));
         crossNow = (double) cross;
         m = mod.wave (cross, fades, 0.0f);
 
         // ---- phase modulation of the OSC, held inside the audible band
-        float pm = 0.0f;
-        if (v.mpm > 0.0f)
+        float pm = 0.0f, window = 0.0f, windowed = 0.0f;                 // windowed: how deep the windows are, together
+        float slant = 0.0f;                                              // Asym's part of the phase modulation
+        float reaches = 0.0f;                                            // about how high the modulated sound goes, in Hz (for the sigmoid)
+        if (v.mpm > 0.0f || v.asym != 0.0f)
         {
-            const float most = std::max (0.0f, (18000.0f - osc * (1.0f + s * 8.0f * stretch)) / std::max (20.0f, modMean) - 1.0f);
-            pm = std::min (v.mpm, most) * fMod.lp (m, prewarp (std::min (modMean * std::exp2 (v.mCut), 14000.0f) * osStep));
+            const float most = std::max (0.0f, (18000.0f - osc * (1.0f + v.harm * 8.0f * stretch)) / std::max (20.0f, modMean) - 1.0f);
+            const float g = prewarp (std::min (modMean * std::exp2 (v.mCut), 14000.0f) * osStep), y = fMod.lp (m, g);
+            pm = std::min (v.mpm, most) * y;
+            reaches = std::min (v.mpm + std::fabs (v.asym), most) * modMean;
+            if (v.asym != 0.0f)
+            {
+                // Moorer's one-sided spectrum: exp (k cos) x sin (carrier + k sin). Both halves go through the same
+                // filter, so they stay a quarter turn apart and one side cancels exactly.
+                const float c = mod.wave (cross, fades, 0.25f);
+                if (! cosineOn) fModC.s = c;
+                const float k = clampf (v.asym, -0.5f * most, 0.5f * most), depth = std::fabs (k);
+                slant = k * y;
+                window = depth * (fModC.lp (c, g) - 1.0f);
+                windowed = depth;
+            }
         }
         else fMod.s = m;
+        cosineOn = v.asym != 0.0f;
+        const float kPos = std::min (v.harm * (17.0f * v.harm + 8.0f), topShift);         // which harmonic Shift is at (0 = the first)
         float self = 0.0f;
         if (v.fb > 0.0f)
             self = v.fb * fFb.lp (lastSine, prewarp (std::min (osc * std::exp2 (v.fbCut), 12000.0f) * osStep));
+        if (v.fb2 > 0.0f || std::fabs (fTwoA.s) + std::fabs (fTwoB.s) > 1.0e-6f)
+        {
+            // the gain comes before the filter; what is left in the filter fades when the gain goes
+            const float cut = std::min (osc * (1.0f + v.track * kPos * stretch) * std::exp2 (v.fb2Cut), 12000.0f), g = prewarp (cut * osStep);
+            // such a loop sings at its highest near cutoff x sqrt (gain): held below 12 kHz
+            const float gain = v.fb2 / (1.0f + v.fb2 * cut * cut * (1.0f / 1.44e8f));
+            self += fTwoB.lp (fTwoA.lp (gain * lastSine, g), g);
+        }
+        else fTwoA.s = fTwoB.s = 0.0f;
+        self += slant;
 
         // ---- Shift: harmonics n and n + 1, blended
-        const float kPos = std::min (s * (17.0f * s + 8.0f), topShift);
         const int n = (int) kPos;
         float f = kPos - (float) n;
         f = f * f * (3.0f - 2.0f * f);
@@ -621,14 +753,16 @@ void Engine::renderSample (float& left, float& right)
 
         // ---- Shape: that sine and cosine become the angle of a second pair, at a harmonic that climbs with Shape
         yS = sS; yC = sC;
-        if (h > 0.0f)
+        float highest = kPos;
+        if (v.fold > 0.0f)
         {
-            const float mk = std::min (h * h * 11.0f, topFold);
+            const float mk = std::min (v.fold * v.fold * 11.0f, topFold);
             const int j = (int) mk;
+            highest = std::max (kPos, mk + 2.0f);
             float g = mk - (float) j;
             g = g * g * (3.0f - 2.0f * g);
-            const float angle = kRad * (0.6f + 2.2f * std::min (1.0f, 2.0f * h));
-            const float wet = 0.85f * smooth01 (4.0f * h);
+            const float angle = kRad * (0.6f + 2.2f * std::min (1.0f, 2.0f * v.fold));
+            const float wet = 0.85f * smooth01 (4.0f * v.fold);
             const float b1 = base + (float) j * (float) psi + kRad * (pm + self) + (float) bias, b2 = b1 + (float) psi;
             float mS = sS, mC = sC, reach = 1.0f;
             if (stretch != 1.0f)
@@ -652,11 +786,38 @@ void Engine::renderSample (float& left, float& right)
             yS = lerp (sS, fS, wet);
             yC = lerp (sC, fC, wet);
         }
-        lastSine = clampf (yS, -1.5f, 1.5f);
+        lastSine = lastOut = clampf (yS, -1.5f, 1.5f);
 
-        // ---- levels; Damped / Pulsar also hands the OSC's level to the UFG
+        // ---- the windows (FMNT: of the fundamental, Asym: of the Mod), the level, the sigmoid. Damped / Pulsar hands the
+        //      OSC's level to the UFG; the sigmoid comes after it, so it gets duller as the level falls.
         const float open = 1.0f - damp + damp * u;
-        float L = lOsc * yS * open, R = lOsc * yC * open;
+        float L, R;
+        if (v.form > 0.0f || windowed > 0.0f)
+        {
+            const float room = std::max (0.0f, (20000.0f / osc - 1.0f - kPos * stretch) * 0.25f), k1 = std::min (v.form, room * room);
+            highest += 1.5f * std::sqrt (k1) / stretch;
+            window += k1 * (cos1 (base) - 1.0f);
+            // a narrow window is quiet: part of that is made up for
+            const float g = std::exp (window) * std::sqrt (std::sqrt (std::sqrt (1.0f + 9.0f * (k1 + windowed))));
+            // a window over a low harmonic shows the cosine's top but the sine's zero crossing: the sine is brought up to match
+            const float n1 = 1.0f + kPos;
+            yS *= g * std::sqrt (1.0f + k1 / (n1 * n1)); yC *= g;
+            lastOut = clampf (yS, -1.5f, 1.5f);
+        }
+        if (v.sig > 0.0f)
+        {
+            // driven less hard where its harmonics would come back as aliasing
+            reaches += osc * (1.0f + v.fb + highest * stretch);
+            const float drive = 1.0f + std::min (7.0f * v.sig * v.sig, kDriveRoom / (osStep * reaches));
+            const float wet = smooth01 (4.0f * v.sig), level = lerp (1.0f / saturate (drive), 0.8f, v.sig);
+            auto shaped = [&] (float x) { return lerp (x, level * saturate (drive * x), wet); };
+            const float gS = shaped (yS * open), gC = shaped (yC * open);
+            L = lOsc * gS; R = lOsc * gC;
+            if (open == 1.0f) { yS = gS; yC = gC; }
+            else if (v.xpm > 0.0f || k + 1 == factor) { yS = shaped (yS); yC = shaped (yC); }        // (for the Mod and the panel)
+            lastOut = clampf (yS, -1.5f, 1.5f);
+        }
+        else { L = lOsc * yS * open; R = lOsc * yC * open; }
         if (lMod > 0.0f) { L += lMod * m; R += lMod * mod.wave (cross, fades, 0.25f); }
         if (lUfg > 0.0f) { L += lUfg * 1.4f * u; R += lUfg * 1.4f * u; }
         if (joinNext) { joinL = rawL - L * amp; joinR = rawR - R * amp; joinNext = false; }
@@ -680,7 +841,7 @@ void Engine::renderSample (float& left, float& right)
     }
     shownOsc.store (osc, std::memory_order_relaxed);
     shownMod.store (modMean, std::memory_order_relaxed);
-    shownMorph.store (clampf (mMorph + 8.0f * aMorph * modulo + 8.0f * dMorph * dsNow, kMorphLo, kMorphHi), std::memory_order_relaxed);
+    shownMorph.store (onRing (mMorph + 8.0f * aMorph * modulo + 8.0f * dMorph * dsNow), std::memory_order_relaxed);
 }
 
 // ------------------------------------------------------------------------------------------------ the whole thing

@@ -96,8 +96,8 @@ private:
 };
 
 // The Morph ring: the eight positions with a lamp each, and an endless knob in the middle. Click a name to go there,
-// drag the knob to move between positions (hold Shift for finer moves), double-click it to snap to the nearest.
-// Positions that do not work yet are dimmed and cannot be chosen.
+// drag the knob to move between positions (hold Shift for finer moves; it turns round and round), double-click it to
+// snap to the nearest.
 class KyMorphRing : public juce::Component
 {
 public:
@@ -108,8 +108,8 @@ public:
     void mouseUp (const juce::MouseEvent&) override;
     void mouseDoubleClick (const juce::MouseEvent&) override;
     void choose (int position);                    // what a click on a name does (also used by the check program)
+    void turnTo (float position);                  // what dragging does: any number, brought back onto the ring (also for the check)
     void setPlaying (float position);              // where the sound is, with modulation (the lit lamps)
-    static bool available (int position);
     juce::Array<juce::Rectangle<float>> nameBoxes() const;    // for the check program
     static constexpr int kW = 212, kH = 172;
 private:
@@ -118,6 +118,15 @@ private:
     float value = 7.0f, playing = 7.0f, dragFrom = 7.0f;
     bool dragging = false;
     juce::ParameterAttachment attachment;
+};
+
+// The Preset menu. Unlike a plain menu it also acts when the entry that is already shown is chosen: that brings the preset
+// back as it was.
+class KyPresetMenu : public juce::ComboBox
+{
+public:
+    std::function<void (int)> onChosen;            // which entry, from 0
+    void showPopup() override;
 };
 
 // A drop-down menu bound to a choice parameter.

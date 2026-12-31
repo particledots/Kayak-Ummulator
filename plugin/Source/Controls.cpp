@@ -345,11 +345,6 @@ KyMorphRing::KyMorphRing (juce::RangedAudioParameter& p)
     attachment.sendInitialUpdate();
 }
 
-bool KyMorphRing::available (int i)
-{
-    return (float) i >= kayak::kMorphLo && (float) i <= kayak::kMorphHi;
-}
-
 juce::Point<float> KyMorphRing::lampAt (int i) const
 {
     const float a = juce::MathConstants<float>::twoPi * (float) i / 8.0f;
@@ -386,18 +381,17 @@ void KyMorphRing::paint (juce::Graphics& g)
     for (int i = 0; i < 8; ++i)
     {
         const auto p = lampAt (i);
-        const float a = available (i) ? 1.0f : dimAlpha;
         g.setColour (panel());
         g.fillEllipse (p.x - 8.0f, p.y - 8.0f, 16.0f, 16.0f);
         // the two positions the sound lies between are lit, each by how near it is
         float d = std::fabs (playing - (float) i);
         d = juce::jmin (d, 8.0f - d);
         const float near = juce::jmax (0.0f, 1.0f - d);
-        drawLamp (g, p.x, p.y, false, 3.0f, a);
+        drawLamp (g, p.x, p.y, false, 3.0f);
         if (near > 0.02f) drawLamp (g, p.x, p.y, true, 3.2f, near);
         const auto b = nameBox (i);
         textIn (g, kMorphNames[i], labelFont(), b.getX(), p.y + (i == 0 ? -12.0f : (i == 4 ? 19.0f : 3.4f)),
-                (near > 0.5f ? text() : soft()).withMultipliedAlpha (a), juce::Justification::centredLeft);
+                near > 0.5f ? text() : soft(), juce::Justification::centredLeft);
     }
     const float u = 26.0f / 31.0f;
     auto disc = [&] (float r, juce::Colour fill, juce::Colour line, float lw)
@@ -419,7 +413,13 @@ void KyMorphRing::paint (juce::Graphics& g)
 
 void KyMorphRing::choose (int i)
 {
-    if (available (i)) attachment.setValueAsCompleteGesture ((float) i);
+    // FMNT is both ends of the control: the nearer one is taken, so automation does not run round the whole ring
+    attachment.setValueAsCompleteGesture ((i & 7) == 0 ? (value > 4.0f ? 8.0f : 0.0f) : (float) (i & 7));
+}
+
+void KyMorphRing::turnTo (float v)
+{
+    attachment.setValueAsPartOfGesture (kayak::onRing (v));
 }
 
 void KyMorphRing::mouseDown (const juce::MouseEvent& e)
@@ -441,8 +441,7 @@ void KyMorphRing::mouseDrag (const juce::MouseEvent& e)
 {
     if (! dragging) return;
     const float move = (float) (e.getDistanceFromDragStartX() - e.getDistanceFromDragStartY());
-    const float v = dragFrom + move / (e.mods.isShiftDown() ? 400.0f : 80.0f);
-    attachment.setValueAsPartOfGesture (juce::jlimit (kayak::kMorphLo, kayak::kMorphHi, v));
+    turnTo (dragFrom + move / (e.mods.isShiftDown() ? 400.0f : 80.0f));
 }
 
 void KyMorphRing::mouseUp (const juce::MouseEvent&)
@@ -457,6 +456,22 @@ void KyMorphRing::mouseDoubleClick (const juce::MouseEvent& e)
 }
 
 // ------------------------------------------------------------------------------------------------ menu
+
+void KyPresetMenu::showPopup()
+{
+    juce::PopupMenu menu;
+    const int shown = getSelectedId();
+    for (int i = 0; i < getNumItems(); ++i) menu.addItem (getItemId (i), getItemText (i), true, getItemId (i) == shown);
+    menu.setLookAndFeel (&getLookAndFeel());
+    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this).withItemThatMustBeVisible (shown).withInitiallySelectedItem (shown)
+                            .withMinimumWidth (getWidth()).withMaximumNumColumns (1).withStandardItemHeight (getHeight() - 2),
+                        [box = juce::Component::SafePointer<KyPresetMenu> (this)] (int id)
+                        {
+                            if (box == nullptr) return;
+                            box->hidePopup();
+                            if (id > 0 && box->onChosen) box->onChosen (id - 1);
+                        });
+}
 
 KyMenu::KyMenu (juce::AudioProcessorValueTreeState& state, const char* paramId, const juce::String& name)
 {

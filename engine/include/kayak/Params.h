@@ -1,13 +1,10 @@
 // Every setting the engine is given: the 56 controls of the plugin, with their first-load values.
-// [M3]: the control is in the list from build 1 but starts working in milestone 3.
 #pragma once
 
 namespace kayak
 {
-    // The Morph ring, clockwise from the top. The control runs 0..8 (8 = 0).
+    // The Morph ring, clockwise from the top. The control runs 0..8, and 8 is 0 again.
     enum Morph { FMNT, FBPM2, TWOOP2, XPM2, ASYM, XPM, TWOOP, FBPM, kNumMorph };
-    // The part of the ring that works in this version: XPM, 2OP, FBPM and everything between them.
-    constexpr float kMorphLo = 5.0f, kMorphHi = 7.0f;
 
     enum Source { SrcUfg, SrcDeltaSigma };
     enum Follow { FollowRoot, FollowOsc, FollowUfg };
@@ -30,7 +27,7 @@ namespace kayak
         float shift = 0.0f, shiftAmt = 0.0f;  int shiftSrc = SrcUfg;
         float depth = 0.0f, depthAmt = 0.0f;  int depthSrc = SrcUfg;
         float shape = 0.0f, shapeAmt = 0.0f;  int shapeSrc = SrcUfg;
-        int asymSide = 1;                                                   // [M3]
+        int asymSide = 1;                                                   // 0 = below, 1 = above the fundamental
 
         float harmonic = 0.0f, order = 0.5f, detune = 0.0f;
         int follows = FollowOsc;
@@ -65,6 +62,11 @@ namespace kayak
     float biasHz (float knob);
     // Stretch, 1..6: the knob settles near whole and half values, where the harmonics line up.
     float stretchOf (float knob);
+    // A place on the Morph ring brought back to 0 <= x < 8.
+    float onRing (float morph);
+    // What the Morph position uses (with 'moving', a modulated Morph, everything): for the panel's dimming.
+    struct Uses { bool mod, harmonics, fold, side; };
+    Uses usesAt (float morph, bool moving);
     // Which two Order positions are heard, and how much of the second (0..1).
     void orderBlend (float order, int& first, float& second);
 }

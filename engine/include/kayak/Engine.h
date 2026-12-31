@@ -8,11 +8,12 @@
 // Per oversampled sample, in the manual's order (figs 5.1 and 6.2 to 6.4):
 //   1. The UFG, the pattern it clocks (DeltaSigma.h), and what the two add to Morph, Shift, Depth and Shape. The damped
 //      sync: each new UFG cycle draws the OSC's phase to its start, slowly or (at full) at once.
-//   2. The Morph position: how much self-feedback, Mod -> OSC and OSC -> Mod phase modulation, each through its own
-//      one-pole filter.
+//   2. The Morph position: what Shift, Depth and Shape do there. One set of amounts (Route) for all eight positions,
+//      blended between neighbours: harmonics, fold, self-feedback through one pole or two, Mod -> OSC and OSC -> Mod
+//      phase modulation (each through its own filter), the two raised-cosine windows, the sigmoid.
 //   3. The Mod oscillator, then the OSC: phase modulation, blended harmonics (Shift), harmonic fold (Shape), both spaced
 //      by Stretch.
-//   4. The UFG's gating of the OSC (Damped / Pulsar), the three levels, the amp.
+//   4. The windows (FMNT, Asym) and the UFG's gating (Damped / Pulsar), the sigmoid (FMNT, 2OP2), the levels, the amp.
 // Then: down-filter, DC removal, Volume, and the safety limiter, which has no switch.
 //
 // Nothing here is random except Walk and Chance, whose sequences start again from the same point every time playback starts, so
@@ -79,9 +80,19 @@ namespace kayak
 
     private:
         // What the Morph position decides: feedback and phase modulation amounts (radians) and filter heights (octaves
-        // above the note, or above the Mod).
-        struct Route { float fb, fbCut, mpm, mCut, xpm, xCut; };
-        static Route route (float morph, float depth);
+        // above the note, or above the Mod); how far the harmonics and the fold are up; the windows and the sigmoid.
+        struct Route
+        {
+            float fb, fbCut, mpm, mCut, xpm, xCut;                       // FBPM, 2OP, XPM
+            float harm, fold;                                            // 0..1, as Shift and Shape
+            float fb2, fb2Cut, track;                                    // feedback through two poles (FBPM2, FMNT); how far
+                                                                         // their cutoff follows Shift
+            float form, asym;                                            // window depth (FMNT); index, below 0 = lower side
+            float sig;                                                   // sigmoid, 0..1
+            float held;                                                  // XPM2: how firmly the loop is kept from whistling
+        };
+        static Route node (int position, float shift, float depth, float shape, float signedDepth);
+        static Route route (float morph, float shift, float depth, float shape, float signedDepth);
 
         void movePitch();
         void updateUfgSpeed (float coef);
@@ -117,7 +128,7 @@ namespace kayak
         // (the ...D ones are the Amounts of the delta-sigma patterns)
         Smoother sMorphD, sShiftD, sDepthD, sShapeD, sFmD, sModD, sSkewD, sStretch, sDamp;
         Smoother sMorph, sShift, sDepth, sShape, sMorphA, sShiftA, sDepthA, sShapeA, sBias, sVel, sBend, sRoot, sOsc, sFm,
-                 sHarm, sModA, sTune, sSkew, sForm, sUfg, sOscL, sModL, sUfgL, sVol;
+                 sSide, sHarm, sModA, sTune, sSkew, sForm, sUfg, sOscL, sModL, sUfgL, sVol;
         float cCtl = 0.004f, cPitch = 0.007f, cAmpUp = 0.0f, cSlot = 0.04f, jumpDecay = 0.99f;
 
         // oscillators
@@ -128,7 +139,9 @@ namespace kayak
         double pullPh = 0.0, pullPsi = 0.0;                              // what the damped sync still has to move
         bool pullSoft = false;
         OnePole fFb, fMod, fCross;
-        float lastSine = 0.0f, ufgMean = 0.4f;
+        OnePole fTwoA, fTwoB, fModC;                                     // the two-pole feedback; the Mod's cosine (Asym)
+        bool cosineOn = false;
+        float lastSine = 0.0f, lastOut = 0.0f, ufgMean = 0.4f;           // what the self-feedback and the Mod hear
         float walkPos = 0.0f, walkNow = 0.0f;
         double walkClock = 0.0;
         uint32_t rng = 1u;

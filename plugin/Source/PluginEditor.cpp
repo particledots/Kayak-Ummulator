@@ -98,9 +98,9 @@ KayakPanel::KayakPanel (KayakAudioProcessor& p) : proc (p)
     addAndMakeVisible (zoomMenu);
     presetMenu.setName ("Preset");
     for (int i = 0; i < proc.getNumPrograms(); ++i) presetMenu.addItem (proc.getProgramName (i), i + 1);
-    presetMenu.setSelectedId (1, juce::dontSendNotification);
+    presetMenu.setSelectedId (proc.getCurrentProgram() + 1, juce::dontSendNotification);
     presetMenu.setBounds (30, 64, 590, 21);
-    presetMenu.onChange = [this] { if (presetMenu.getSelectedId() > 0) proc.setCurrentProgram (presetMenu.getSelectedId() - 1); };
+    presetMenu.onChosen = [this] (int index) { proc.setCurrentProgram (index); updateMenus(); };
     addAndMakeVisible (presetMenu);
     qualityMenu = &menu (quality, "Quality", { 720, 64, 150, 21 });
     qualityMenu->changeItemText (3, "8x heavy");
@@ -445,21 +445,25 @@ void KayakPanel::updateDimming()
     using namespace KyParams;
     const auto P = proc.readParams();
     auto dim = [this] (const char* id, bool off) { if (auto* c = findControl (id)) setDim (*c, off); };
-    dim (asymSide, true);                                                                    // milestone 3
-    dim (stretch, P.shift <= 0.0f && P.shape <= 0.0f && P.shiftAmt == 0.0f && P.shapeAmt == 0.0f);   // nothing to space out
+    const auto uses = kayak::usesAt (P.morph, P.morphAmt != 0.0f);
+    dim (asymSide, ! uses.side);
+    const bool harmonics = uses.harmonics && (P.shift > 0.0f || P.shiftAmt != 0.0f), folds = uses.fold && (P.shape > 0.0f || P.shapeAmt != 0.0f);
+    dim (stretch, ! harmonics && ! folds);                                                             // nothing to space out
     dim (qTrig, P.scaleSystem == 0 || P.rootSend == kayak::SendUfg || P.rootSend == kayak::SendNone);  // no scale notes to cross
-    // the Mod is not used at FBPM, unless its level is up or a pattern, which is made from it, moves something
+    // the Mod is not used from FBPM over FMNT to FBPM2, unless its level is up or a pattern, which is made from it, moves something
     // (Detune also turns the folder, so it stays lit)
     auto fromPattern = [] (float amount, int source) { return amount != 0.0f && source == kayak::SrcDeltaSigma; };
     const bool pattern = P.skewMod != 0.0f || fromPattern (P.morphAmt, P.morphSrc) || fromPattern (P.pitchAmt, P.pitchSrc)
                       || fromPattern (P.shiftAmt, P.shiftSrc) || fromPattern (P.depthAmt, P.depthSrc) || fromPattern (P.shapeAmt, P.shapeSrc);
-    const bool noMod = P.morph >= 6.9995f && P.morphAmt == 0.0f && P.modLevel <= 0.0f && ! pattern;
+    const bool noMod = ! uses.mod && P.modLevel <= 0.0f && ! pattern;
     for (const char* id : { modHarmonic, modOrder, modFollows, modAmt, modSrc }) dim (id, noMod);
     dim (scale, P.scaleSystem == 0);
 }
 
 void KayakPanel::updateMenus()
 {
+    if (presetMenu.getSelectedId() != proc.getCurrentProgram() + 1)          // (chosen in Logic, or a project was opened)
+        presetMenu.setSelectedId (proc.getCurrentProgram() + 1, juce::dontSendNotification);
     const auto P = proc.readParams();
     const int system = P.scaleSystem == kayak::scales::Just ? kayak::scales::Just : kayak::scales::Tet;
     if (system != namedSystem)
@@ -552,8 +556,7 @@ void KayakPanel::timerCallback()
     {
         // the ring's lamps show where the sound is, with its modulation while something plays
         const auto P = proc.readParams();
-        const float set = P.morph >= kayak::kMorphLo ? juce::jmin (P.morph, kayak::kMorphHi) : (P.morph < 2.0f ? kayak::kMorphHi : kayak::kMorphLo);
-        ring->setPlaying (P.morphAmt != 0.0f && proc.getEngine().isRunning() ? proc.getEngine().morphNow() : set);
+        ring->setPlaying (P.morphAmt != 0.0f && proc.getEngine().isRunning() ? proc.getEngine().morphNow() : kayak::onRing (P.morph));
     }
     updateScopes();
     tickAreas.clearQuick();

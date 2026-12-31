@@ -5,6 +5,7 @@
 
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <kayak/Engine.h>
+#include <kayak/Presets.h>
 #include "Parameters.h"
 
 class KayakAudioProcessor : public juce::AudioProcessor, private juce::AudioProcessorParameter::Listener
@@ -27,11 +28,12 @@ public:
     bool isMidiEffect() const override { return false; }
     double getTailLengthSeconds() const override { return 20.0; }   // the longest Release
 
-    // Programs = the Preset menu. 0 is "Init" (every control at its default, except Quality). Presets come in milestone 3.
-    int getNumPrograms() override { return 1; }
-    int getCurrentProgram() override { return 0; }
+    // Programs = the Preset menu: 0 is "Init" (every control at its default), then the presets of the engine's Presets.h.
+    // Each sets every control except Quality, and the pattern.
+    int getNumPrograms() override { return kayak::presets::kNumPresets; }
+    int getCurrentProgram() override { return program.load(); }           // the one chosen last (saved with the project)
     void setCurrentProgram (int) override;
-    const juce::String getProgramName (int) override { return "Init"; }
+    const juce::String getProgramName (int) override;
     void changeProgramName (int, const juce::String&) override {}
 
     void getStateInformation (juce::MemoryBlock& destData) override;
@@ -76,7 +78,7 @@ private:
 
     juce::AudioProcessorValueTreeState apvts;
     kayak::Engine engine;
-    std::atomic<int> zoom { kDefaultZoom };
+    std::atomic<int> zoom { kDefaultZoom }, program { 0 };
     bool wasPlaying = false;
     std::array<std::atomic<float>*, KyParams::kNumControls> values {};      // in the order of KAYAK_CONTROLS
 
