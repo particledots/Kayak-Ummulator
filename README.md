@@ -5,7 +5,7 @@ function generator, 42 scales and a Morph ring. Inspired by the K-ACCUMULATOR Eu
 It is not a copy, does not sound identical, contains none of their code or artwork, and is not affiliated with or
 endorsed by them. The module's manual (firmware 1.1.0) was used to understand what the controls do.
 
-Status: **milestone 2 of 3 built (version 0.2.0), waiting for its test in Logic.** Milestone 1 (0.1.0) is finished and
+Status: **milestone 2 of 3 finished (version 0.2.0). Tested in Logic on the Intel Mac: works.** Milestone 1 (0.1.0) was
 tested on both Macs. The approved plan is in `docs/PLAN.md`.
 
 ## What works
@@ -117,6 +117,10 @@ Every push runs the **Build Kayak Ummulator** workflow. Nothing is compiled on a
 - Double-click a knob to return it to its default (the Morph knob: to the nearest position); hold Shift for finer moves.
 
 ## Test results
+
+**0.2.0 (milestone 2), 2026-12-30: works.** Tested in Logic on the Intel Mac: all eight test steps as described (a
+milestone 1 project, the pattern screen, a pattern as a tune, New All and Undo, Chance and Smooth, Damped / Pulsar,
+Stretch, saving and reopening).
 
 **0.1.0 (milestone 1), 2026-12-30: works.** Tested in Logic on both Macs (M4 Mac mini, macOS Tahoe, Logic Pro 11.2.2, and
 an Intel Mac, macOS 12.7.8, Logic Pro 10.7.8), build of commit 9889a92 (Actions run 52857046681). Reported: all fine on

@@ -125,10 +125,33 @@ Stopping after milestone 2 still leaves a complete instrument.
 External sync and tracking, TZPM and UFG TZFM inputs, external clock, more voices, a link to a Rung Divisions plugin.
 
 ## Status
-Milestone 1 is finished (0.1.0, tested on both Macs 2026-12-30). Milestone 2 (0.2.0) is built and waits for its test.
+Milestone 1 is finished (0.1.0, tested on both Macs 2026-12-30). Milestone 2 is finished (0.2.0, tested on the
+Intel Mac 2026-12-30). Milestone 3 is next.
+
+## Notes for milestone 3
+- **0.2.0 projects must sound the same.** Freeze the 0.2.0 engine in `engine/tests/ref-0.2.0` (commit bead32a, namespace
+  renamed as in `ref-0.1.0`) and compare every sample, with Morph from 5 to 7 (XPM, 2OP, FBPM) and its modulation staying
+  inside that range.
+- Known change to put in the CHANGELOG: where a Morph Amount pushes past XPM or FBPM, 0.2.0 stops at the edge; milestone 3
+  goes on round the ring, so such a project will sound different.
+- To open the ring: `kMorphLo`, `kMorphHi` in `Params.h`, the three places in `Engine.cpp` that clamp to them, and the
+  Morph ring on the panel. The ring has to join up at 0 = 8 (FMNT) without a jump.
+- Asym: modulation may push Depth below zero (0.2.0 clamps it to 0..1). Asym Side is in the list as control 19.
+- The feedback of FBPM2 goes up to 40 rad: keep it limited, and test it at its extreme for long runs.
+- Stretch has a second set of angles for the fold (`mS`, `mC` in `Engine.cpp`); the new positions must keep to the same
+  grid, and be untouched by Stretch where neither Shift nor Shape is up.
+- Presets: a preset has to carry its own pattern as well as its controls (`setPattern` in the processor). Init stays entry
+  0 and keeps Quality. The saved `preset` number is always 0 so far.
+- Add `check/golden/state-0.3.0.xml` with `--write-golden`, just before the push, and never change the older ones.
+- Remove the dimming of Asym Side and the milestone 3 remark in the README.
+- CPU, everything on, measured in the workspace for 0.2.0: 2x 3.8 to 4.9%, 4x 6.3 to 8.0%, 8x 11 to 13.2% (limits 6, 10,
+  20%). There is little room at 2x and 4x: work out only the Morph positions that are in use.
+- GitHub can run out of Mac machines ("not acquired by Runner"): restart that job, nothing is wrong with the build.
+- Test lists for Bryn: name the section and the knob in every step (there are several AMOUNT knobs), and say when a key
+  has to be held.
+
 
 ## Notes that were made for milestone 2 (all done)
-
 - **0.1.0 projects must sound the same.** With the new controls at their defaults, milestone 2 must give the same sound as
   0.1.0. Keep a frozen copy of the 0.1.0 engine in `engine/tests/ref-0.1.0` and compare against it (Anamnesis does this).
 - In 0.1.0 a source set to D-S gives nothing. Pitch Source starts on D-S, so a 0.1.0 project with Pitch Amount turned up

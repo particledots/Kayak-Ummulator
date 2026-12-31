@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.2.0: milestone 2 (waiting for the test in Logic)
+## 0.2.0: milestone 2 (tested in Logic on the Intel Mac 2026-12-30: works)
 
 - The delta-sigma pattern generator: 32 steps made from running totals of the Mod, clocked by the UFG. Length, Smooth,
   Chance, New Step, New All, Undo (1024 edits), the pattern's screen. The pattern is saved with the project.
