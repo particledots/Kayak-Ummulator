@@ -5,8 +5,8 @@ function generator, 42 scales and a Morph ring. Inspired by the K-ACCUMULATOR Eu
 It is not a copy, does not sound identical, contains none of their code or artwork, and is not affiliated with or
 endorsed by them. The module's manual (firmware 1.1.0) was used to understand what the controls do.
 
-Status: **milestone 3 of 3 (version 0.3.0) is built and waits for its test in Logic.** Milestone 2 (0.2.0) was tested on the
-Intel Mac, milestone 1 (0.1.0) on both. The approved plan is in `docs/PLAN.md`.
+Status: **all three milestones are finished (version 0.3.0). Tested in Logic on the Intel Mac: works.** Milestone 2 (0.2.0)
+was tested on the Intel Mac, milestone 1 (0.1.0) on both Macs. The approved plan is in `docs/PLAN.md`.
 
 ## What works
 

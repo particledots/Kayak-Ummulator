@@ -126,7 +126,7 @@ External sync and tracking, TZPM and UFG TZFM inputs, external clock, more voice
 
 ## Status
 Milestone 1 is finished (0.1.0, tested on both Macs 2026-12-30). Milestone 2 is finished (0.2.0, tested on the
-Intel Mac 2026-12-30). Milestone 3 (0.3.0) is built and waits for its test in Logic.
+Intel Mac 2026-12-30). Milestone 3 is finished (0.3.0, tested on the Intel Mac 2026-12-30).
 
 ## Notes for milestone 3
 - **0.2.0 projects must sound the same.** Freeze the 0.2.0 engine in `engine/tests/ref-0.2.0` (commit bead32a, namespace

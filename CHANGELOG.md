@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.3.0: milestone 3 (built, waiting for the test in Logic)
+## 0.3.0: milestone 3 (tested in Logic on the Intel Mac 2026-12-30: works)
 
 - The whole Morph ring: FMNT, FBPM2, 2OP2, XPM2 and Asym, and everything between them. The ring has no end: FBPM goes over
   FMNT to FBPM2. **Asym Side** works.
